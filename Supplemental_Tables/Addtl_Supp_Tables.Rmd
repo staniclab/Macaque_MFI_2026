@@ -1,0 +1,99 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Cmd+Shift+Enter*. 
+Generating additional gene lists for subclustering
+
+```{r}
+immune <- LoadSeuratRds(file = "1204_ImmuneSC_Annotated.Rds")
+```
+
+```{r}
+immune$annotation.cluster <- paste(immune$seurat_clusters, immune$simple.annotation)
+markers <- FindAllMarkers(immune, group.by = "annotation.cluster", only.pos = TRUE)
+markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1)
+#save top 25 markers as a csv
+top25markers <- as.data.frame(markers %>% group_by(cluster) %>% top_n(n = 25, wt = avg_log2FC))
+top25markers
+write.csv(top25markers, file = "Top25_PTPRC+_AllClusters_Markers.csv")
+```
+
+```{r}
+stroma <- LoadSeuratRds(file = "1204_StromaSC_Annotated.Rds")
+```
+
+```{r}
+stroma$annotation.cluster <- paste(stroma$seurat_clusters, stroma$simple.annotation, sep = ".")
+markers <- FindAllMarkers(stroma, group.by = "annotation.cluster", only.pos = TRUE)
+markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1)
+#save top 25 markers as a csv
+top25markers <- as.data.frame(markers %>% group_by(cluster) %>% top_n(n = 25, wt = avg_log2FC))
+top25markers
+write.csv(top25markers, file = "Top25_PTPRC-_AllClusters_Markers.csv")
+```
+
+Heatmap of stroma clusters by age/sample: 
+
+```{r}
+write.csv(table(stroma$annotation.cluster, stroma$orig.ident), file = "Stroma_Cluster_by_Age.csv")
+# Packages
+library(ComplexHeatmap)
+library(grid)
+
+# 1) Read data (assumes first column contains feature IDs)
+df <- read.csv("Stroma_Cluster_by_Age.csv", check.names = FALSE, stringsAsFactors = FALSE)
+if (!is.numeric(df[[1]])) {
+  rownames(df) <- df[[1]]
+  df <- df[,-1, drop = FALSE]
+}
+
+# 2) Keep only numeric columns and convert to matrix
+num_df <- df[, vapply(df, is.numeric, logical(1)), drop = FALSE]
+mat <- as.matrix(num_df)
+
+# 3) Scale by row (features)
+mat_scaled <- t(scale(t(mat)))
+
+# Optional: handle rows that become all-NA after scaling
+keep <- rowSums(is.na(mat_scaled)) < ncol(mat_scaled)
+mat_scaled <- mat_scaled[keep, , drop = FALSE]
+mat_scaled[is.na(mat_scaled)] <- 0
+
+# 4) Heatmap (clustered by rows, row names shown)
+p1 <- ComplexHeatmap::Heatmap(
+  mat_scaled,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  show_row_names = TRUE,
+  row_names_gp = grid::gpar(fontsize = 8),
+  name = "Scaled\nExpression",
+  column_title = "Sample",
+  row_title = "Features"
+)
+p1
+```
+
+
+```{r}
+pdf(file = "Stroma_cluster_by_age.pdf", height = 10, width = 10)
+p1
+dev.off()
+```
+
+
+
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Cmd+Option+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Cmd+Shift+K* to preview the HTML file). 
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
+

@@ -1,0 +1,202 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+# List of packages to check and install
+packages <- c("Seurat", "SeuratData", "SeuratDisk", "ggplot2", "dplyr", "org.Hs.eg.db", "AnnotationDbi", "ComplexHeatmap", "patchwork", "harmony")
+
+# Loop through packages, installing and loading if needed
+for (pkg in packages) {
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    install.packages(pkg, dependencies = TRUE)
+  }
+  library(pkg, character.only = TRUE)
+}
+
+bioc_packages <- c("org.Hs.eg.db", "AnnotationDbi", "ComplexHeatmap", "SingleR", "celldex", "SingleCellExperiment", "scDblFinder")
+
+if (!requireNamespace("BiocManager", quietly = TRUE)) {
+  install.packages("BiocManager")
+}
+
+for (pkg in bioc_packages) {
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    BiocManager::install(pkg, ask = FALSE, update = FALSE)
+  }
+  library(pkg, character.only = TRUE)
+}
+
+```
+
+Load in all .h5 matrices and associated cytassist images, ideally saved in the same directory. Also assign metadata category gestational age. 
+```{r}
+gd26 <- Load10X_Spatial(data.dir = "Data/GD26", filename = "GD26_filtered_feature_bc_matrix.h5", slice = "cytassist_image")
+gd26[["GestationalAge"]] <- 26
+gd37 <- Load10X_Spatial(data.dir = "Data/GD37", filename = "GD37_filtered_feature_bc_matrix.h5", slice = "cytassist_image")
+gd37[["GestationalAge"]] <- 37
+gd44 <- Load10X_Spatial(data.dir = "Data/GD44", filename = "GD44_filtered_feature_bc_matrix.h5", slice = "cytassist_image")
+gd44[["GestationalAge"]] <- 44
+gd90 <- Load10X_Spatial(data.dir = "Data/14110", filename = "GD90_filtered_feature_bc_matrix.h5", slice = "cytassist_image")
+gd90[["GestationalAge"]] <- 90
+gd155 <- Load10X_Spatial(data.dir = "Data/2936", filename = "GD155_filtered_feature_bc_matrix.h5", slice = "cytassist_image")
+gd155[["GestationalAge"]] <- 155
+```
+
+Merge all samples into a single seurat object. Seurat will rename the cytassist images so they all have unique names. 
+
+```{r}
+spatial <- merge(gd26, y = c(gd37, gd44, gd90, gd155), add.cell.ids = c("gd26", "gd37", "gd44", "gd90", "gd155"), project = "GestationalAge")
+```
+```{r}
+spatial
+table(spatial$GestationalAge)
+```
+Check quality control metrics
+```{r}
+#Set Percent mitochondrial transcripts
+spatial[["percent.mt"]] <- PercentageFeatureSet(gest.age, pattern = "^MT.")
+
+#set percent ribosomal genes
+spatial[["percent.rb"]] <- PercentageFeatureSet(gest.age, pattern = "^RP[SL]")
+
+#plot QC metrics as violin plots
+VlnPlot(spatial, features = c("nFeature_RNA","nCount_RNA","percent.mt","percent.rb"),ncol = 4,pt.size = 0.1) & 
+  theme(plot.title = element_text(size=10))
+```
+Plot desired quality control metrics on slides 
+
+```{r}
+library(patchwork)
+plot1 <- VlnPlot(spatial, features = "nCount_Spatial", pt.size = 0.1) + NoLegend()
+plot2 <- SpatialFeaturePlot(spatial, features = "nCount_Spatial") + theme(legend.position = "right")
+plot1
+plot2
+```
+Normalization, finding variable features, scaling, running harmony for batch correction which was needed for this dataset. 
+
+```{r}
+spatial <- NormalizeData(spatial)
+spatial <- FindVariableFeatures(spatial)
+spatial <- ScaleData(spatial)
+spatial <- RunPCA(spatial, verbose = FALSE)
+ElbowPlot(spatial, ndims = 50)
+spatial <- RunHarmony(spatial, group.by.vars = "GestationalAge")
+```
+```{r}
+spatial <- FindNeighbors(spatial, reduction = "harmony", dims = 1:30)
+spatial <- FindClusters(spatial, verbose = FALSE, resolution = 0.8)
+spatial <- RunUMAP(spatial, reduction = "harmony", dims = 1:30)
+DimPlot(spatial, reduction = "umap", label = TRUE)
+DimPlot(spatial, group.by = "GestationalAge")
+```
+```{r}
+table(spatial$seurat_clusters)
+```
+Inspect placement of clusters on spatial slides. 
+```{r}
+SpatialDimPlot(spatial, images = "cytassist_image", label = TRUE, label.size = 3) + ggtitle("GD26")
+SpatialDimPlot(spatial, images = "cytassist_image.2", label = TRUE, label.size = 3) + ggtitle("GD37")
+SpatialDimPlot(spatial, images = "cytassist_image.3", label = TRUE, label.size = 3) + ggtitle("GD44")
+SpatialDimPlot(spatial, images = "cytassist_image.4", label = TRUE, label.size = 3) + ggtitle("GD90")
+SpatialDimPlot(spatial, images = "cytassist_image.5", label = TRUE, label.size = 3) + ggtitle("GD155")
+```
+
+A helpful function to do that again, but in a pdf and all together, easily adjusting image alpha and dimplot alpha: 
+
+```{r}
+## A function to plot spatial transcriptomics images all in one pdf. Have to have a palette defined. Some options: rColorBrewer, paleteer, etc. can also build your own palette, which we will do later when annotations are set. 
+  
+  
+plot_spatial_images <- function(
+  spatial_obj,
+  group.by,
+  alpha = 1,
+  image.alpha = 0,
+  palette_name,
+  file_name = "Spatial_DimPlot.pdf"
+) {
+  # Pull grouping variable and define levels explicitly
+  group_values <- spatial_obj@meta.data[[group.by]]
+  group_levels <- levels(factor(group_values))
+  
+  # Build a discrete palette of the correct length
+  palette_vals <- paletteer::paletteer_d(
+    palette = palette_name,
+    n = length(group_levels)
+  )
+  
+  # Convert to plain character vector and name by group
+  palette_vals <- setNames(as.character(palette_vals), group_levels)
+
+  make_plot <- function(image_index) {
+    SpatialDimPlot(
+      spatial_obj,
+      group.by = group.by,
+      images = paste0(
+        "cytassist_image",
+        ifelse(image_index == 1, "", paste0(".", image_index))
+      ),
+      alpha = alpha,
+      image.alpha = image.alpha,
+      label = TRUE
+    ) +
+      ggtitle("Cell type") +
+      scale_fill_manual(values = palette_vals, na.value = "grey80")
+  }
+
+  plots <- lapply(1:5, make_plot)
+
+  pdf(file = file_name, height = 20, width = 30)
+  print(Reduce(`+`, plots))
+  dev.off()
+}
+
+#usage
+plot_spatial_images(spatial, group.by = "seurat_clusters", alpha = 0.5, image.alpha = 0.5, palette = "Polychrome::palette36", file_name = "Spatial_DimPlot.pdf")
+```
+Checking expression of key broad celltype markers 
+
+```{r}
+broadcluster.list <- c("KRT7", "GATA3", "TFAP2C", "PTPRC", "ITGAM", "ITGAX", "CD3G", "DKK1", "DLK1", "VIM", "DCN", "IGFBP1", "PECAM1", "CDH5", "CD34", "LYVE1", "PAEP", "MUC16", "KRT8")
+DotPlot(spatial, features = broadcluster.list, group.by = "seurat_clusters", cols = c("lightgrey", "#381A61FF")) + theme(axis.text.x=element_text(size=7, angle = 90)) 
+```
+Checking QC: 
+
+```{r}
+VlnPlot(spatial, features = "nCount_Spatial", group.by = "seurat_clusters")
+```
+Cluster 13 was removed due to poor QC, low gene expression, and location on visium slides identifying it as likely a spatial artefact. 
+
+```{r}
+spatial
+spatial <- subset(spatial, subset = seurat_clusters %in% c("13"), invert = T)
+spatial
+```
+```{r}
+DimPlot(spatial, group.by = "seurat_clusters", label = T)
+```
+Was then reclustered at higher resolution. Rerunning may generate slightly different results as umap is stochastic.  For our precise clustering, use final seurat object provided in GEO. 
+```{r}
+spatial <- FindClusters(spatial, verbose = FALSE, resolution = 1.2)
+spatial <- RunUMAP(spatial, reduction = "harmony", dims = 1:30)
+DimPlot(spatial, reduction = "umap", label = TRUE)
+DimPlot(spatial, group.by = "GestationalAge")
+```
+
+```{r}
+#good place to save your seurat object. This will likely take a few minutes
+SaveSeuratRds(spatial, file = "GestationalAge_Preprocessed.Rds")
+```
+
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.

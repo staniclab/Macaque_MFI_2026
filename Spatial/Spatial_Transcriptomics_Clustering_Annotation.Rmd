@@ -1,0 +1,57 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+
+Part 2: Cluster annotation and Analysis 
+Here, we will return to using our published clusters/annotations, because UMAP is stochastic and clusters/locations do not match precisely. 
+```{r}
+#Load seurat object back in
+#install presto for faster marker discovery if you haven't already: 
+# install.packages("devtools")
+# devtools::install_github("immunogenomics/presto")
+
+#choose one:
+#spatial <- LoadSeuratRds("GestationalAge_Preprocessed.Rds")
+spatial <- LoadSeuratRds("Schmidt_Placenta_Spatial.Rds")
+
+spatial <- JoinLayers(spatial)
+markers <- FindAllMarkers(spatial, group.by = "seurat_clusters", only.pos = TRUE)
+markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1)
+
+#save top 10 markers as a csv
+top10markers <- as.data.frame(markers %>% group_by(cluster) %>% top_n(n = 10, wt = avg_log2FC))
+top10markers
+write.csv(top10markers, file = "GestAge_Cluster_Markers.csv")
+```
+
+Plotting markers used for cluster identification as well 
+
+```{r}
+all.markers <- c("KRT7", "GATA3", "TFAP2C", "PTPRC", "ITGAM", "ITGAX", "CD3G", "DKK1", "DLK1", "VIM", "DCN", "IGFBP1", "PECAM1", "CDH4", "CD34", "LYVE1", "PAEP", "MUC16", "KRT8", "MKI67", "PCNA", "TOP2A", "EGFR", "PARP1", "PAGE4", "ITGA6", "BCAM", "TFAP2A", "GREM2", "ERVFRD-1", "ERVV-1", "CYP19A1", "ENDOU",  "SDC1", "CRH", "GDF15", "MFSD2A", "PAPPA", "INSL4", "TBX3", "ITGA2", "NOTCH1", "MYC", "ITGA5", "ITGA1", "NCAM1",  "HTRA4", "FN1",  "TGFB1", "MMP2", "ASCL2", "SERPINE1", "SERPINE2")
+DotPlot(spatial, features = all.markers, group.by = "seurat_clusters", cols = c("lightgrey", "#381A61FF")) + theme(axis.text.x=element_text(size=7, angle = 90)) 
+```
+Clusters were annotated based on these markers, top 10 markers per cluster, and location on visium slides. 
+
+Annotation code: 
+
+```{r}
+Idents(spatial) <- "seurat_clusters"
+spatial <- RenameIdents(spatial, "0" = "SCT", "1"= "FetalStroma", "2" = "SCT", "3" = "SCT", "4" = "EVT", "5" = "Hofbauer", "6" = "FetalStroma", "7" = "DecidualEpithelium", "8" = "DecidualStroma", "9" = "Perivascular", "10" = "EVT", "11" = "EVT", "12" = "EVT.Macrophage.NK", "13" = "EVT.Macrophage", "14" = "DecidualStroma.Macrophage.dNK", "15" = "DecidualStroma.Macrophage.dNK", "16" = "DecidualStroma.Macrophage.dNK", "17" = "ST.FetalStroma", "18" = "fcCTB.CCT", "19" = "DecidualStroma", "20" = "DecidualStroma", "21" = "FetalStroma", "22" = "DecidualStroma.Macrophage.dNK", "23" = "Platelet", "24" = "DecidualEpithelium.dNK.Macrophage", "25" = "EVT", "26" = "DecidualEpithelium", "27" = "DecidualStroma.Macrophage.dNK", "28" = "DecidualStroma.EVT", "29" = "DecidualStroma.EVT")
+spatial$final.annotation <- Idents(spatial)
+table(spatial$final.annotation)
+```
+
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.

@@ -1,0 +1,411 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+This notebook describes how to use RCTD to deconvolute with an external single-cell reference dataset downloaded from somewhere else. 
+
+Step 0: Load in your spatial dataset. 
+```{r}
+#spatial <- LoadSeuratRds(file = "1014_Annotated_Spatial.Rds")
+```
+
+Step 1: Location and setup of the external dataset. This script was written using generative AI to assist with reading in counts from various possible sources. 
+If you are using an internal dataset or one that's already a processed seurat object, skip to step 3. 
+```{r}
+# ---- packages ----
+library(Seurat)
+library(Matrix)
+library(data.table)
+library(stringr)
+
+#First you will have to download your dataset from somewhere. This example is the Lu-Culligan 2022 Human Placenta dataset. 
+# ---- paths (edit these) ----
+raw_dir   <- "LuCulligan/"           # a folder that may contain matrix.mtx(.gz), barcodes.tsv(.gz), features/genes.tsv(.gz) or .h5
+raw_file  <- "LuCulligan/counts.tsv"  # if you have a single .txt (wide table or triplet)
+meta_file <- "LuCulligan/metadata.tsv"      # sample/cell metadata from ArrayExpress
+
+#Defining a helper function to read in counts from many layouts
+# ---- helper: read counts from several common layouts ----
+read_counts_flexible <- function(raw_dir, raw_file = NULL) {
+  # 1) 10x-style folder: matrix.mtx + barcodes + features
+  mtx <- list.files(raw_dir, pattern = "^matrix\\.mtx(\\.gz)?$", full.names = TRUE)
+  bcs <- list.files(raw_dir, pattern = "^(barcodes|cells).*\\.tsv(\\.gz)?$", full.names = TRUE)
+  fts <- list.files(raw_dir, pattern = "^(features|genes).*\\.tsv(\\.gz)?$", full.names = TRUE)
+  h5  <- list.files(raw_dir, pattern = "\\.h5$", full.names = TRUE)
+
+  if (length(h5) == 1) {
+    message("Reading 10x HDF5…")
+    return(Read10X_h5(h5[1]))
+  }
+  if (length(mtx) == 1 && length(bcs) == 1 && length(fts) == 1) {
+    message("Reading 10x MatrixMarket…")
+    return(Read10X(data.dir = raw_dir))
+  }
+
+  # 2) Single file path provided?
+  if (!is.null(raw_file) && file.exists(raw_file)) {
+    message("Reading single text file… trying to auto-detect layout")
+    # Peek a few lines to guess format
+    first_lines <- readLines(raw_file, n = 5)
+    # triplet format usually has 3 columns: i j x (space/tab separated)
+    # detect by checking that most lines split into 3 fields
+    n_fields <- sapply(strsplit(first_lines, "[\\t ]+"), length)
+
+    # Try triplet (sparse) first
+    # Robust read with data.table::fread (handles gz and large files)
+    try_triplet <- function() {
+      dt <- try(fread(raw_file, header = FALSE, sep = "\t", quote = "", data.table = TRUE, showProgress = FALSE), silent = TRUE)
+      if (inherits(dt, "try-error") || ncol(dt) < 3) {
+        dt <- try(fread(raw_file, header = FALSE, sep = " ",  quote = "", data.table = TRUE, showProgress = FALSE), silent = TRUE)
+      }
+      if (!inherits(dt, "try-error") && ncol(dt) >= 3) {
+        # If the first row looks like a header (non-numeric), it isn't triplet
+        if (suppressWarnings(all(!is.na(as.integer(dt[[1]][1:3]))))) {
+          message("Detected sparse triplet format (i j x). Building sparse matrix…")
+          i <- as.integer(dt[[1]])
+          j <- as.integer(dt[[2]])
+          x <- as.numeric(dt[[3]])
+          nr <- max(i); nc <- max(j)
+          M  <- sparseMatrix(i = i, j = j, x = x, dims = c(nr, nc))
+          return(M)
+        }
+      }
+      return(NULL)
+    }
+
+    M <- try_triplet()
+    if (!is.null(M)) return(M)
+
+    # 3) Wide table (genes × cells) with first column = gene ID
+    # Use fread with fill=TRUE to avoid “line N did not have X elements”
+    dt <- try(fread(raw_file, header = TRUE, sep = "\t", quote = "", fill = TRUE, data.table = FALSE, check.names = FALSE), silent = TRUE)
+    if (inherits(dt, "try-error") || ncol(dt) == 1) {
+      dt <- fread(raw_file, header = TRUE, sep = "",  quote = "", fill = TRUE, data.table = FALSE, check.names = FALSE)
+    }
+    # first column as rownames
+    gene_col <- 1L
+    rn <- dt[[gene_col]]
+    dt[[gene_col]] <- NULL
+    mat <- as.matrix(dt)
+    storage.mode(mat) <- "numeric"
+    rownames(mat) <- make.unique(rn)
+    message("Detected wide count table (genes × cells).")
+    return(mat)
+  }
+
+  stop("Could not detect a supported format in '", raw_dir, "' or '", raw_file, "'.")
+}
+
+# now we actually run the helper function
+counts <- read_counts_flexible(raw_dir = raw_dir, raw_file = raw_file)
+
+```
+
+Step 1.5: Load and inspect the metadata. Build a seurat object for your single cell reference. 
+```{r}
+# read metadata, force header = FALSE
+meta <- fread(meta_file, header = TRUE, data.table = FALSE)
+
+# inspect first few rows
+head(meta)
+
+# move cell_id to rownames
+rownames(meta) <- meta$cell_barcode
+
+common <- intersect(colnames(counts), rownames(meta))
+counts <- counts[, common, drop = FALSE]
+meta   <- meta[common, , drop = FALSE]
+
+# ---- build Seurat object ----
+lc <- CreateSeuratObject(counts = counts, project = "Lu-Culligan", min.cells = 3, min.features = 200)
+lc <- AddMetaData(lc, metadata = meta)
+
+```
+
+Step 2: Name and process the single-cell dataset as you see fit. Sometimes this isn't necessary, as they have already provided a seurat object or other necessary information, but it's usually a good idea. 
+```{r}
+lc$lc.cluster <- lc$seurat_clusters
+lc <- NormalizeData(lc) %>% FindVariableFeatures(selection.method = "vst", nfeatures = 2000) %>% ScaleData() %>% RunPCA(dim = 1:15) %>% FindNeighbors(dims = 1:30) %>% FindClusters(resolution = 0.5)
+```
+```{r}
+lc <- FindClusters(lc, resolution = 0.5)
+lc <- RunUMAP(lc, reduction = "pca", dims = 1:30)
+DimPlot(lc, reduction = "umap", label = T)
+```
+
+```{r}
+DimPlot(lc, group.by = "lc.cluster", label = T)
+```
+```{r}
+DimPlot(lc, group.by = "annotation_merged", label = T)
+```
+```{r}
+DimPlot(lc, group.by = "sample_id", label = T)
+```
+```{r}
+lc
+lc.control <- subset(lc, subset = sample_id %in% c("CNTRL_1", "CNTRL_2", "CNTRL_3"))
+lc.control
+```
+
+In this case, we only wanted to use the control placentas, so we subsetted those and are now reprocessing. 
+```{r}
+table(lc.control$sample_id)
+lc.control <- NormalizeData(lc.control) %>% FindVariableFeatures(selection.method = "vst", nfeatures = 2000) %>% RunHarmony(group.by.vars = "sample_id", reduction.save = "harmony") %>% FindNeighbors(dims = 1:30)
+lc.control <- FindClusters(lc.control, resolution = 0.5)
+lc.control <- RunUMAP(lc.control, reduction = "harmony", dims = 1:30)
+DimPlot(lc.control, reduction = "umap", label = T)
+```
+```{r}
+DimPlot(lc.control, group.by = "sample_id", reduction = "umap", label = T)
+```
+
+```{r}
+DimPlot(lc.control, group.by = "annotation_merged", reduction = "umap", label = T)
+```
+
+```{r}
+SaveSeuratRds(lc.control, file = "LuCulligan_2021_SC.Rds")
+```
+Next: deconvolute our spatial data! 
+
+Step 3
+
+Name your single-cell reference
+```{r}
+single.cell <- lc.control
+```
+
+Make reference for RCTD: 
+```{r}
+single.cell
+Idents(single.cell) <- "annotation_merged"
+counts <- GetAssayData(single.cell, assay = "RNA", layer = "counts")
+rownames(counts)[1:10] 
+#remove weird first row
+counts <- counts[-1, , drop = FALSE] 
+counts <- round(counts)
+head(counts[, 6:10])
+counts <- GetAssayData(single.cell, assay = "RNA", layer = "counts")
+head(counts[, 1:5])
+
+cluster <- as.factor(single.cell$annotation_merged)
+names(cluster) <- colnames(single.cell)
+nUMI <- colSums(counts)
+reference <- Reference(counts, cluster, nUMI)
+```
+
+It can be helpful to define a color palette. Here's some code to do that! 
+```{r}
+#palette defining function: 
+#  A one-and-done “setter” that builds & stores a named palette
+set_palette <- function(name,
+                        labels,
+                        manual_cols = NULL,
+                        seed        = 123,
+                        generator   = rand_color,
+                        ...) {
+  # name       : a short string, e.g. "celltype"
+  # labels     : your full vector of labels (e.g. seurat_obj$celltype)
+  # manual_cols: named vector of any overrides, e.g. c("T cell"="#1f78b4",...)
+  # seed       : for reproducibility
+  # generator  : function(n, ...) that returns an unnamed char vector of n colours
+  uniq <- sort(unique(as.character(labels)))
+  # keep only overrides that actually exist
+  if (!is.null(manual_cols)) {
+    manual_cols <- manual_cols[names(manual_cols) %in% uniq]
+  } else {
+    manual_cols <- character(0)
+  }
+  # the rest get auto colours
+  rest <- setdiff(uniq, names(manual_cols))
+  if (!is.null(seed)) set.seed(seed)
+  rest_cols <- if (length(rest) > 0) {
+    cols <- generator(length(rest), ...)
+    names(cols) <- rest
+    cols
+  } else {
+    character(0)
+  }
+  pal <- c(manual_cols, rest_cols)[uniq]
+  
+  # assign to .GlobalEnv as e.g. “celltype_palette”
+  assign(paste0(name, "_palette"), pal, envir = .GlobalEnv)
+}
+
+#START CHANGING THINGS HERE
+#color palette
+annotation <- single.cell$annotation_merged
+
+# 1) Hand-pick the few you really care about:
+annotation.colors <- c(
+  "Mono_1"    = "#0247fe",
+  "Mono_2" = "#6fb0fe",
+  "vil.Hofb" = "#0000b3", 
+  "Bcell" = "#99ddff",
+  "dNK3" = "#b3d1ff",
+  "vil.EVT" = "#008080",
+  "Tcell_1" = "#ff6100",
+  "Tcell_2"    = "#ba4903",
+  "Tcell_3" = "#fda168",
+  "NK_3" = "#ff8000", 
+  "Gran"   = "#ffff6dff", 
+  "dec.Endo" = "gray35", 
+  "vil.Ery" = "lightgrey", 
+  "APC" = "#FFCC99FF",
+  "dec.SMC" = "#00b300",
+  "vil.SCT" = "#00e6e6", 
+  "dec.DSC" = "#0d027A",
+  "dec.FB" = "#c61aff", 
+  "vil.FB" = "#ff6db6ff", 
+  "NK_1" = "#ff0000", 
+  "NK_2" = "#ff9999", 
+  "vil.VCT" = "#e60073"
+  )
+  
+
+# 2) Build & store the full palette once:
+set_palette("annotation", annotation, manual_cols = annotation.colors)
+```
+Running RCTD. Make sure you change file names
+```{r}
+#set up spatial matrix
+query.counts <- GetAssayData(spatial, assay = "Spatial", layer = "counts")
+coords <- GetTissueCoordinates(spatial, image = "cytassist_image")
+rownames(coords) <- coords$cell
+coords$cell <- NULL
+query <- SpatialRNA(coords, query.counts, colSums(query.counts))
+
+#sc reference remains the same as above
+RCTD <- create.RCTD(query, reference, max_cores = 8)
+RCTD <- run.RCTD(RCTD, doublet_mode = "doublet")
+
+#save results in metadata and build niches
+annotations.df <- RCTD@results$results_df
+annotations <- annotations.df$first_type
+names(annotations) <- rownames(annotations.df)
+
+#choose names for your new annotations, since we'll do this for each spatial image
+spatial$predicted.celltype.2 <- annotations
+
+#save RCTD results
+#saving RCTD results
+results <- RCTD@results
+# normalize the cell type proportions to sum to 1.
+norm_weights = normalize_weights(results$weights) 
+cell_type_names <- RCTD@cell_type_info$info[[2]] #list of cell type names
+spatialRNA <- RCTD@spatialRNA
+resultsdir <- 'LuCulligan/LC_GD37' ## you may change this to a more accessible directory on your computer.
+dir.create(resultsdir)
+
+plot_weights(cell_type_names, spatialRNA, resultsdir, norm_weights) 
+plot_weights_unthreshold(cell_type_names, spatialRNA, resultsdir, norm_weights) 
+plot_weights_doublet(cell_type_names, spatialRNA, resultsdir, results$weights_doublet, 
+                     results$results_df) 
+plot_cond_occur(cell_type_names, resultsdir, norm_weights, spatialRNA)
+plot_all_cell_types(results$results_df, spatialRNA@coords, cell_type_names, resultsdir) 
+doublets <- results$results_df[results$results_df$spot_class == "doublet_certain",] 
+plot_doublets(spatialRNA, doublets, resultsdir, cell_type_names) 
+plot_doublets_type(spatialRNA, doublets, resultsdir, cell_type_names) 
+doub_occur <- table(doublets$second_type, doublets$first_type)
+plot_doub_occur_stack(doub_occur, resultsdir, cell_type_names) 
+write.csv(results$results_df, file = "LuCulligan/LC_GD37/results.csv")
+
+#save plots
+celltype.plot <- ImageDimPlot(spatial, group.by = "predicted.celltype.3", fov = "cytassist_image.3", size = 1.5, 
+    dark.background = F) + ggtitle("Cell type") + scale_fill_manual(
+    values   = annotation_palette,
+    breaks   = names(annotation_palette),   # keep legend order
+    na.value = "grey80"                     # colour for any unused level
+  )
+niche.plot <- ImageDimPlot(spatial, group.by = "niches.3", size = 1.5, dark.background = F, fov = "cytassist_image.3",) + ggtitle("Niches") +
+    scale_fill_manual(values = c("#442288", "#6CA2EA", "#B5D33D", "#FED23F", "#EB7D5B"))
+celltype.plot | niche.plot
+pdf(file = "RCTD_VT_GD44/Celltype_Niche.pdf", height = 8, width = 16)
+celltype.plot | niche.plot
+dev.off()
+
+
+```
+
+Then, run it again as many times as necessary. Make sure to change your annotation names, choose the correct image, etc. 
+```{r}
+#gd44
+query.counts <- GetAssayData(spatial, assay = "Spatial", layer = "counts.3")
+coords <- GetTissueCoordinates(spatial, image = "cytassist_image.3")
+rownames(coords) <- coords$cell
+coords$cell <- NULL
+query <- SpatialRNA(coords, query.counts, colSums(query.counts))
+#sc reference remains the same as above
+RCTD <- create.RCTD(query, reference, max_cores = 8)
+RCTD <- run.RCTD(RCTD, doublet_mode = "doublet")
+#save results in metadata and build niches
+annotations.df <- RCTD@results$results_df
+annotations <- annotations.df$first_type
+names(annotations) <- rownames(annotations.df)
+spatial$predicted.celltype.3 <- annotations
+spatial <- BuildNicheAssay(object = spatial, fov = "cytassist_image.3", group.by = "predicted.celltype.3", cluster.name = "niches.3", niches.k = 5, neighbors.k = 30)
+
+#save RCTD results
+#saving RCTD results
+results <- RCTD@results
+# normalize the cell type proportions to sum to 1.
+norm_weights = normalize_weights(results$weights) 
+cell_type_names <- RCTD@cell_type_info$info[[2]] #list of cell type names
+spatialRNA <- RCTD@spatialRNA
+resultsdir <- 'RCTD_VT_GD44' ## you may change this to a more accessible directory on your computer.
+dir.create(resultsdir)
+
+plot_weights(cell_type_names, spatialRNA, resultsdir, norm_weights) 
+plot_weights_unthreshold(cell_type_names, spatialRNA, resultsdir, norm_weights) 
+plot_weights_doublet(cell_type_names, spatialRNA, resultsdir, results$weights_doublet, 
+                     results$results_df) 
+plot_cond_occur(cell_type_names, resultsdir, norm_weights, spatialRNA)
+plot_all_cell_types(results$results_df, spatialRNA@coords, cell_type_names, resultsdir) 
+doublets <- results$results_df[results$results_df$spot_class == "doublet_certain",] 
+plot_doublets(spatialRNA, doublets, resultsdir, cell_type_names) 
+plot_doublets_type(spatialRNA, doublets, resultsdir, cell_type_names) 
+doub_occur <- table(doublets$second_type, doublets$first_type)
+plot_doub_occur_stack(doub_occur, resultsdir, cell_type_names) 
+write.csv(results$results_df, file = "RCTD_VT_GD44/results.csv")
+#save plots
+celltype.plot <- ImageDimPlot(spatial, group.by = "predicted.celltype.3", fov = "cytassist_image.3", size = 1.5, 
+    dark.background = F) + ggtitle("Cell type") + scale_fill_manual(
+    values   = annotation_palette,
+    breaks   = names(annotation_palette),   # keep legend order
+    na.value = "grey80"                     # colour for any unused level
+  )
+niche.plot <- ImageDimPlot(spatial, group.by = "niches.3", size = 1.5, dark.background = F, fov = "cytassist_image.3",) + ggtitle("Niches") +
+    scale_fill_manual(values = c("#442288", "#6CA2EA", "#B5D33D", "#FED23F", "#EB7D5B"))
+celltype.plot | niche.plot
+pdf(file = "RCTD_VT_GD44/Celltype_Niche.pdf", height = 8, width = 16)
+celltype.plot | niche.plot
+dev.off()
+
+```
+
+You'll probably want to coalesce all the new annotation metadata categories into one: 
+
+```{r}
+spatial$predictions <- coalesce(
+  spatial$predicted.celltype.1,
+  spatial$predicted.celltype.2,
+ spatial$predicted.celltype.3,
+  spatial$predicted.celltype.4,
+  spatial$predicted.celltype)
+```
+
+Then save your new seurat objects with the deconvolution in the metadata! Visualize to your heart's content. 
+```{r}
+SaveSeuratRds(spatial, file = "0820_VT_Deconvoluted.Rds")
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.

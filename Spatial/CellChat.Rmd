@@ -1,0 +1,716 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+Need to make two separate cellchat objects, one for each time point 
+
+
+```{r}
+devtools::install_github("jinworks/CellChat")1
+library(CellChat)
+```
+```{r}
+spatial <- LoadSeuratRds("1105_Spatial.Rds")
+```
+
+Setting final spatial annotations
+
+```{r}
+Idents(spatial) <- "seurat_clusters"
+spatial <- RenameIdents(spatial, "0" = "SCT", "1"= "FetalStroma", "2" = "SCT", "3" = "SCT", "4" = "EVT", "5" = "Hofbauer", "6" = "FetalStroma", "7" = "DecidualEpithelium", "8" = "DecidualStroma", "9" = "Perivascular", "10" = "EVT", "11" = "EVT", "12" = "EVT.Macrophage.NK", "13" = "EVT.Macrophage", "14" = "DecidualStroma.Macrophage.dNK", "15" = "DecidualStroma.Macrophage.dNK", "16" = "DecidualStroma.Macrophage.dNK", "17" = "ST.FetalStroma", "18" = "fcCTB.CCT", "19" = "DecidualStroma", "20" = "DecidualStroma", "21" = "FetalStroma", "22" = "DecidualStroma.Macrophage.dNK", "23" = "Platelet", "24" = "DecidualEpithelium.dNK.Macrophage", "25" = "EVT", "26" = "DecidualEpithelium", "27" = "DecidualStroma.Macrophage.dNK", "28" = "DecidualStroma.EVT", "29" = "DecidualStroma.EVT")
+spatial$final.annotation <- Idents(spatial)
+table(spatial$final.annotation)
+```
+```{r}
+annotation <- spatial$final.annotation
+
+# 1) Hand-pick the few you really care about:
+annotation.colors <- c(
+  "DecidualStroma.Macrophage.dNK" = "#6fb0fe",
+  "Hofbauer" = "#0000b3", 
+  "EVT.Macrophage" = "#99ddff",
+  "DecidualStroma.EVT" = "#015200",
+  "EVT" = "#0AA63E",
+  "EVT.Macrophage.NK" = "red",
+  "DecidualEpithelium.dnk.Macrophage" = "#ff8000", 
+  "Platelet" = "lightgrey", 
+  "Perivascular" = "purple",
+  "SCT" = "#00e6e6", 
+  "ST.FetalStroma" = "#68B0AB",
+  "DecidualStroma" = "#ff6db6ff",
+  "fcCTB.CCT" = "green", 
+  "DecidualEpithelium" = "violet", 
+  "FetalStroma" = "#ffcce6"
+  )
+  
+
+# 2) Build & store the full palette once:
+set_palette("annotation", annotation, manual_cols = annotation.colors)
+```
+```{r}
+plot_spatial_images(spatial, group.by = "final.annotation", alpha = 1, image.alpha = 0, palette = annotation_palette, file_name = "Nov_Figures/1105_Annotated_Spatial_Dimplot.pdf")
+```
+```{r}
+all.markers <- c("KRT7", "GATA3", "TFAP2C", "PTPRC", "ITGAM", "ITGAX", "CD3G", "DKK1", "DLK1", "VIM", "DCN", "IGFBP1", "PECAM1", "CDH4", "CD34", "LYVE1", "PAEP", "MUC16", "KRT8", "MKI67", "PCNA", "TOP2A", "EGFR", "PARP1", "PAGE4", "ITGA6", "BCAM", "TFAP2A", "GREM2", "ERVFRD-1", "ERVV-1", "CYP19A1", "ENDOU",  "SDC1", "CRH", "GDF15", "MFSD2A", "PAPPA", "INSL4", "TBX3", "ITGA2", "NOTCH1", "MYC", "ITGA5", "ITGA1", "NCAM1",  "HTRA4", "FN1",  "TGFB1", "MMP2", "ASCL2", "SERPINE1", "SERPINE2")
+DotPlot(spatial, features = all.markers, group.by = "final.annotation", cols = c("lightgrey", "#381A61FF")) + theme(axis.text.x=element_text(size=7, angle = 90)) 
+```
+
+```{r}
+pdf(file = "Nov_Figures/1105_FINALSpatial_Dotplot.pdf", height = 6, width = 15)
+DotPlot(spatial, features = all.markers, group.by = "final.annotation", cols = c("lightgrey", "#381A61FF")) + theme(axis.text.x=element_text(size=7, angle = 90)) 
+dev.off()
+```
+```{r}
+write.csv(table(spatial$final.annotation, spatial$GestationalAge), file = "1105_FINAL_Spatial_Cluster_by_Age.csv")
+# Packages
+library(ComplexHeatmap)
+library(grid)
+
+# 1) Read data (assumes first column contains feature IDs)
+df <- read.csv("1105_FINAL_Spatial_Cluster_by_Age.csv", check.names = FALSE, stringsAsFactors = FALSE)
+if (!is.numeric(df[[1]])) {
+  rownames(df) <- df[[1]]
+  df <- df[,-1, drop = FALSE]
+}
+
+# 2) Keep only numeric columns and convert to matrix
+num_df <- df[, vapply(df, is.numeric, logical(1)), drop = FALSE]
+mat <- as.matrix(num_df)
+
+# 3) Scale by row (features)
+mat_scaled <- t(scale(t(mat)))
+
+# Optional: handle rows that become all-NA after scaling
+keep <- rowSums(is.na(mat_scaled)) < ncol(mat_scaled)
+mat_scaled <- mat_scaled[keep, , drop = FALSE]
+mat_scaled[is.na(mat_scaled)] <- 0
+
+# 4) Heatmap (clustered by rows, row names shown)
+p1 <- ComplexHeatmap::Heatmap(
+  mat_scaled,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  show_row_names = TRUE,
+  row_names_gp = grid::gpar(fontsize = 8),
+  name = "Scaled\nExpression",
+  column_title = "Sample",
+  row_title = "Features"
+)
+p1
+```
+```{r}
+pdf(file = "Nov_Figures/1105_FINALSpatial_Annotations_Heatmap.pdf", height = 8, width = 10)
+p1
+dev.off()
+```
+```{r}
+SaveSeuratRds(spatial, file = "1106_AnnotatedSpatial.Rds")
+```
+
+Spatial Cellchat for GD 26 and 37! 
+
+```{r}
+#spatial <- LoadSeuratRds(file = "1106_AnnotatedSpatial.Rds")
+spatial.backup <- spatial
+imgs <- spatial@images
+spatial@images <- list()
+spatial26 <- subset(spatial, subset = GestationalAge == "26")
+spatial26@images$cytassist_image <- imgs$cytassist_image
+
+# Prepare input data for CellChat analysis
+data.input = Seurat::GetAssayData(spatial26, slot = "data", assay = "Spatial") # normalized data matrix
+
+Idents(spatial26) <- spatial26$final.annotation
+
+# define the meta data
+# a column named `samples` should be provided for spatial transcriptomics analysis, which is useful for analyzing cell-cell communication by aggregating multiple samples/replicates. Of note, for comparison analysis across different conditions, users still need to create a CellChat object seperately for each condition.  
+meta = data.frame(labels = Idents(spatial26)) # manually create a dataframe consisting of the cell labels
+rownames(meta) <- colnames(data.input)
+# a factor level should be defined for the `meta$labels` and `meta$samples`
+meta$labels <- factor(meta$labels, levels = levels(Idents(spatial26)))
+unique(meta$labels) # check the cell labels
+unique(meta$samples) # check the sample labels
+
+# load spatial transcriptomics information
+# Spatial locations of spots from full (NOT high/low) resolution images are required. For 10X Visium, this information is in `tissue_positions.csv`. 
+spatial.locs = Seurat::GetTissueCoordinates(spatial26, scale = NULL, cols = c("imagerow", "imagecol")) 
+colnames(spatial.locs) <- c("imagerow", "imagecol")
+rownames(spatial.locs) <- colnames(data.input)
+spatial.locs <- subset(spatial.locs[,1:2])
+
+```
+
+```{r}
+spatial <- NULL
+# Scale factors of spatial coordinates
+# For 10X Visium, the conversion factor of converting spatial coordinates from Pixels to Micrometers can be computed as the ratio of the theoretical spot size (i.e., 65um) over the number of pixels that span the diameter of a theoretical spot size in the full-resolution image (i.e., 'spot_diameter_fullres' in pixels in the 'scalefactors_json.json' file). 
+# Of note, the 'spot_diameter_fullres' factor is different from the `spot` in Seurat object and thus users still need to get the value from the original json file. 
+scalefactors = jsonlite::fromJSON(txt = file.path("Y:/Lab-Schmidt/Ongoing_Projects/GestationalAge_ST/Andrea Analysis/Placenta/cy0675", 'scalefactors_json.json'))
+spot.size = 65 # the theoretical spot size (um) in 10X Visium
+conversion.factor = spot.size/scalefactors$spot_diameter_fullres
+spatial.factors = data.frame(ratio = conversion.factor, tol = spot.size/2)
+```
+
+```{r}
+library(CellChat)
+cellchat <- createCellChat(object = data.input, meta = meta, group.by = "labels",
+                           datatype = "spatial", coordinates = spatial.locs, spatial.factors = spatial.factors)
+```
+```{r}
+CellChatDB <- CellChatDB.human 
+CellChatDB.use <- CellChatDB
+cellchat@DB <- CellChatDB.use
+```
+
+
+```{r}
+cellchat <- subsetData(cellchat) # This step is necessary even if using the whole database
+library(future)
+options(future.globals.maxSize = 8 * 1024^3)
+future::plan("multisession", workers = 4) 
+cellchat <- identifyOverExpressedGenes(cellchat)
+cellchat <- identifyOverExpressedInteractions(cellchat, variable.both = F)
+```
+```{r}
+
+cellchat <- computeCommunProb(cellchat, type = "truncatedMean", trim = 0.1,
+                              distance.use = TRUE, interaction.range = 250, scale.distance = 0.01,
+                              contact.dependent = TRUE, contact.range = 100, population.size = F)
+```
+```{r}
+cellchat <- computeCommunProbPathway(cellchat)
+cellchat <- aggregateNet(cellchat)
+groupSize <- as.numeric(table(cellchat@idents))
+par(mfrow = c(1,2), xpd=TRUE)
+p1 <- netVisual_circle(cellchat@net$count, vertex.weight = rowSums(cellchat@net$count), weight.scale = T, label.edge= F, title.name = "Number of interactions")
+p2 <- netVisual_circle(cellchat@net$weight, vertex.weight = rowSums(cellchat@net$weight), weight.scale = T, label.edge= F, title.name = "Interaction weights/strength")
+
+pdf(file = "CellChat/1108_GD26_Interactions.pdf", height = 6, width = 10)
+p2
+dev.off()
+```
+```{r}
+p3 <- netVisual_heatmap(cellchat, measure = "count", color.heatmap = "Blues")
+p4 <- netVisual_heatmap(cellchat, measure = "weight", color.heatmap = "Blues")
+pdf(file = "cellChat/1108_Heatmap_GD26.pdf", height = 6, width = 10)
+p3 + p4
+dev.off()
+```
+SECTION: Things that can be done for various signaling pathways in a single sample. 
+```{r}
+pathways.show <- c("NOTCH") 
+# Circle plot
+par(mfrow=c(1,1), xpd = TRUE) # `xpd = TRUE` should be added to show the title
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "circle")
+```
+```{r}
+par(mfrow=c(1,1))
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "spatial", edge.width.max = 2, vertex.size.max = 1, alpha.image = 0.2, vertex.label.cex = 3.5)
+```
+```{r}
+# Compute the network centrality scores
+cellchat <- netAnalysis_computeCentrality(cellchat, slot.name = "netP") # the slot 'netP' means the inferred intercellular communication network of signaling pathways
+# Visualize the computed centrality scores using heatmap, allowing ready identification of major signaling roles of cell groups
+par(mfrow=c(1,1))
+netAnalysis_signalingRole_network(cellchat, signaling = pathways.show, width = 8, height = 2.5, font.size = 10)
+```
+```{r}
+# USER can show this information on the spatial transcriptomics when visualizing a signaling network, e.g., bigger circle indicates larger incoming signaling
+par(mfrow=c(1,1))
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "spatial", edge.width.max = 2, alpha.image = 0.2, vertex.weight = "incoming", vertex.size.max = 4, vertex.label.cex = 3.5)
+```
+```{r}
+# Take an input of a ligand-receptor pair
+spatialFeaturePlot(cellchat, pairLR.use = "IGF1_IGF1R", point.size = 0.5, do.binary = FALSE, cutoff = 0.05, enriched.only = F, color.heatmap = "Reds", direction = 1)
+```
+```{r}
+# Take an input of a ligand-receptor pair and show expression in binary
+spatialFeaturePlot(cellchat, pairLR.use = "IGF1_IGF1R", point.size = 1, do.binary = TRUE, cutoff = 0.05, enriched.only = F, color.heatmap = "Reds", direction = 1)
+```
+```{r}
+saveRDS(cellchat, file = "GD26_Cellchat.Rds")
+```
+ 
+NEXT: 
+GD37 
+
+
+```{r}
+spatial <- spatial.backup
+spatial37 <- subset(spatial, subset = GestationalAge == "37")
+spatial37@images$cytassist_image.2 <- imgs$cytassist_image.2
+
+# Prepare input data for CellChat analysis
+data.input = Seurat::GetAssayData(spatial37, slot = "data", assay = "Spatial") # normalized data matrix
+
+Idents(spatial37) <- spatial37$final.annotation
+
+# define the meta data
+# a column named `samples` should be provided for spatial transcriptomics analysis, which is useful for analyzing cell-cell communication by aggregating multiple samples/replicates. Of note, for comparison analysis across different conditions, users still need to create a CellChat object seperately for each condition.  
+meta = data.frame(labels = Idents(spatial37)) # manually create a dataframe consisting of the cell labels
+rownames(meta) <- colnames(data.input)
+# a factor level should be defined for the `meta$labels` and `meta$samples`
+meta$labels <- factor(meta$labels, levels = levels(Idents(spatial37)))
+unique(meta$labels) # check the cell labels
+unique(meta$samples) # check the sample labels
+
+# load spatial transcriptomics information
+# Spatial locations of spots from full (NOT high/low) resolution images are required. For 10X Visium, this information is in `tissue_positions.csv`. 
+spatial.locs = Seurat::GetTissueCoordinates(spatial37, scale = NULL, cols = c("imagerow", "imagecol")) 
+colnames(spatial.locs) <- c("imagerow", "imagecol")
+rownames(spatial.locs) <- colnames(data.input)
+spatial.locs <- subset(spatial.locs[,1:2])
+spatial <- NULL
+```
+
+```{r}
+# Scale factors of spatial coordinates
+# For 10X Visium, the conversion factor of converting spatial coordinates from Pixels to Micrometers can be computed as the ratio of the theoretical spot size (i.e., 65um) over the number of pixels that span the diameter of a theoretical spot size in the full-resolution image (i.e., 'spot_diameter_fullres' in pixels in the 'scalefactors_json.json' file). 
+# Of note, the 'spot_diameter_fullres' factor is different from the `spot` in Seurat object and thus users still need to get the value from the original json file. 
+scalefactors = jsonlite::fromJSON(txt = file.path("Y:/Lab-Schmidt/Ongoing_Projects/GestationalAge_ST/Andrea Analysis/Placenta/Rhesus/2804/spatial", 'scalefactors_json.json'))
+spot.size = 65 # the theoretical spot size (um) in 10X Visium
+conversion.factor = spot.size/scalefactors$spot_diameter_fullres
+spatial.factors = data.frame(ratio = conversion.factor, tol = spot.size/2)
+```
+```{r}
+cellchat <- createCellChat(object = data.input, meta = meta, group.by = "labels",
+                           datatype = "spatial", coordinates = spatial.locs, spatial.factors = spatial.factors)
+```
+```{r}
+CellChatDB <- CellChatDB.human 
+CellChatDB.use <- CellChatDB
+cellchat@DB <- CellChatDB.use
+```
+
+
+```{r}
+cellchat <- subsetData(cellchat) # This step is necessary even if using the whole database
+library(future)
+options(future.globals.maxSize = 8 * 1024^3)
+future::plan("multisession", workers = 4) 
+cellchat <- identifyOverExpressedGenes(cellchat)
+cellchat <- identifyOverExpressedInteractions(cellchat, variable.both = F)
+```
+```{r}
+cellchat <- computeCommunProb(cellchat, type = "truncatedMean", trim = 0.1,
+                              distance.use = TRUE, interaction.range = 250, scale.distance = 0.01,
+                              contact.dependent = TRUE, contact.range = 100, population.size = F)
+```
+```{r}
+cellchat <- computeCommunProbPathway(cellchat)
+cellchat <- aggregateNet(cellchat)
+groupSize <- as.numeric(table(cellchat@idents))
+par(mfrow = c(1,2), xpd=TRUE)
+p1 <- netVisual_circle(cellchat@net$count, vertex.weight = rowSums(cellchat@net$count), weight.scale = T, label.edge= F, title.name = "Number of interactions")
+p2 <- netVisual_circle(cellchat@net$weight, vertex.weight = rowSums(cellchat@net$weight), weight.scale = T, label.edge= F, title.name = "Interaction weights/strength")
+
+pdf(file = "CellChat/1108_GD37_Interactions.pdf", height = 6, width = 10)
+p2
+dev.off()
+```
+```{r}
+p3 <- netVisual_heatmap(cellchat, measure = "count", color.heatmap = "Blues")
+p4 <- netVisual_heatmap(cellchat, measure = "weight", color.heatmap = "Blues")
+pdf(file = "cellChat/1108_Heatmap_GD37.pdf", height = 6, width = 10)
+p3 + p4
+dev.off()
+```
+SECTION: Things that can be done for various signaling pathways in a single sample. 
+
+pathways.show <- c("NOTCH") 
+# Circle plot
+par(mfrow=c(1,1), xpd = TRUE) # `xpd = TRUE` should be added to show the title
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "circle")
+
+
+par(mfrow=c(1,1))
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "spatial", edge.width.max = 2, vertex.size.max = 1, alpha.image = 0.2, vertex.label.cex = 3.5)
+
+```{r}
+# Compute the network centrality scores
+cellchat <- netAnalysis_computeCentrality(cellchat, slot.name = "netP") # the slot 'netP' means the inferred intercellular communication network of signaling pathways
+# Visualize the computed centrality scores using heatmap, allowing ready identification of major signaling roles of cell groups
+#par(mfrow=c(1,1))
+#netAnalysis_signalingRole_network(cellchat, signaling = pathways.show, width = 8, height = 2.5, font.size = 10)
+```
+
+# USER can show this information on the spatial transcriptomics when visualizing a signaling network, e.g., bigger circle indicates larger incoming signaling
+par(mfrow=c(1,1))
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "spatial", edge.width.max = 2, alpha.image = 0.2, vertex.weight = "incoming", vertex.size.max = 4, vertex.label.cex = 3.5)
+
+
+# Take an input of a ligand-receptor pair
+spatialFeaturePlot(cellchat, pairLR.use = "IGF1_IGF1R", point.size = 0.5, do.binary = FALSE, cutoff = 0.05, enriched.only = F, color.heatmap = "Reds", direction = 1)
+
+
+# Take an input of a ligand-receptor pair and show expression in binary
+spatialFeaturePlot(cellchat, pairLR.use = "IGF1_IGF1R", point.size = 1, do.binary = TRUE, cutoff = 0.05, enriched.only = F, color.heatmap = "Reds", direction = 1)
+```{r}
+saveRDS(cellchat, file = "GD37_Cellchat.Rds")
+```
+
+GD44
+
+```{r}
+spatial <- spatial.backup
+spatial44 <- subset(spatial, subset = GestationalAge == "44")
+spatial44@images$cytassist_image.3 <- imgs$cytassist_image.3
+
+# Prepare input data for CellChat analysis
+data.input = Seurat::GetAssayData(spatial44, slot = "data", assay = "Spatial") # normalized data matrix
+
+Idents(spatial44) <- spatial44$final.annotation
+
+# define the meta data
+# a column named `samples` should be provided for spatial transcriptomics analysis, which is useful for analyzing cell-cell communication by aggregating multiple samples/replicates. Of note, for comparison analysis across different conditions, users still need to create a CellChat object seperately for each condition.  
+meta = data.frame(labels = Idents(spatial44)) # manually create a dataframe consisting of the cell labels
+rownames(meta) <- colnames(data.input)
+# a factor level should be defined for the `meta$labels` and `meta$samples`
+meta$labels <- factor(meta$labels, levels = levels(Idents(spatial44)))
+unique(meta$labels) # check the cell labels
+unique(meta$samples) # check the sample labels
+
+# load spatial transcriptomics information
+# Spatial locations of spots from full (NOT high/low) resolution images are required. For 10X Visium, this information is in `tissue_positions.csv`. 
+spatial.locs = Seurat::GetTissueCoordinates(spatial44, scale = NULL, cols = c("imagerow", "imagecol")) 
+colnames(spatial.locs) <- c("imagerow", "imagecol")
+rownames(spatial.locs) <- colnames(data.input)
+spatial.locs <- subset(spatial.locs[,1:2])
+spatial <- NULL
+```
+
+```{r}
+# Scale factors of spatial coordinates
+# For 10X Visium, the conversion factor of converting spatial coordinates from Pixels to Micrometers can be computed as the ratio of the theoretical spot size (i.e., 65um) over the number of pixels that span the diameter of a theoretical spot size in the full-resolution image (i.e., 'spot_diameter_fullres' in pixels in the 'scalefactors_json.json' file). 
+# Of note, the 'spot_diameter_fullres' factor is different from the `spot` in Seurat object and thus users still need to get the value from the original json file. 
+scalefactors = jsonlite::fromJSON(txt = file.path("Y:/Lab-Schmidt/Ongoing_Projects/GestationalAge_ST/Andrea Analysis/Placenta/Rhesus/2800/spatial", 'scalefactors_json.json'))
+spot.size = 65 # the theoretical spot size (um) in 10X Visium
+conversion.factor = spot.size/scalefactors$spot_diameter_fullres
+spatial.factors = data.frame(ratio = conversion.factor, tol = spot.size/2)
+```
+```{r}
+cellchat <- createCellChat(object = data.input, meta = meta, group.by = "labels",
+                           datatype = "spatial", coordinates = spatial.locs, spatial.factors = spatial.factors)
+```
+```{r}
+CellChatDB <- CellChatDB.human 
+CellChatDB.use <- CellChatDB
+cellchat@DB <- CellChatDB.use
+```
+
+
+```{r}
+cellchat <- subsetData(cellchat) # This step is necessary even if using the whole database
+library(future)
+options(future.globals.maxSize = 8 * 1024^3)
+future::plan("multisession", workers = 4) 
+cellchat <- identifyOverExpressedGenes(cellchat)
+cellchat <- identifyOverExpressedInteractions(cellchat, variable.both = F)
+```
+```{r}
+cellchat <- computeCommunProb(cellchat, type = "truncatedMean", trim = 0.1,
+                              distance.use = TRUE, interaction.range = 250, scale.distance = 0.01,
+                              contact.dependent = TRUE, contact.range = 100, population.size = F)
+```
+```{r}
+cellchat <- computeCommunProbPathway(cellchat)
+cellchat <- aggregateNet(cellchat)
+groupSize <- as.numeric(table(cellchat@idents))
+par(mfrow = c(1,2), xpd=TRUE)
+p1 <- netVisual_circle(cellchat@net$count, vertex.weight = rowSums(cellchat@net$count), weight.scale = T, label.edge= F, title.name = "Number of interactions")
+p2 <- netVisual_circle(cellchat@net$weight, vertex.weight = rowSums(cellchat@net$weight), weight.scale = T, label.edge= F, title.name = "Interaction weights/strength")
+
+pdf(file = "CellChat/1108_GD44_Interactions.pdf", height = 6, width = 10)
+p2
+dev.off()
+```
+```{r}
+p3 <- netVisual_heatmap(cellchat, measure = "count", color.heatmap = "Blues")
+p4 <- netVisual_heatmap(cellchat, measure = "weight", color.heatmap = "Blues")
+pdf(file = "cellChat/1108_Heatmap_GD44.pdf", height = 6, width = 10)
+p3 + p4
+dev.off()
+```
+SECTION: Things that can be done for various signaling pathways in a single sample. 
+```{r}
+pathways.show <- c("NOTCH") 
+# Circle plot
+par(mfrow=c(1,1), xpd = TRUE) # `xpd = TRUE` should be added to show the title
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "circle")
+
+
+par(mfrow=c(1,1))
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "spatial", edge.width.max = 2, vertex.size.max = 1, alpha.image = 0.2, vertex.label.cex = 3.5)
+
+
+# Compute the network centrality scores
+cellchat <- netAnalysis_computeCentrality(cellchat, slot.name = "netP") # the slot 'netP' means the inferred intercellular communication network of signaling pathways
+# Visualize the computed centrality scores using heatmap, allowing ready identification of major signaling roles of cell groups
+#par(mfrow=c(1,1))
+#netAnalysis_signalingRole_network(cellchat, signaling = pathways.show, width = 8, height = 2.5, font.size = 10)
+```
+```{r}
+# USER can show this information on the spatial transcriptomics when visualizing a signaling network, e.g., bigger circle indicates larger incoming signaling
+par(mfrow=c(1,1))
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "spatial", edge.width.max = 2, alpha.image = 0.2, vertex.weight = "incoming", vertex.size.max = 4, vertex.label.cex = 3.5)
+
+
+# Take an input of a ligand-receptor pair
+spatialFeaturePlot(cellchat, pairLR.use = "IGF1_IGF1R", point.size = 0.5, do.binary = FALSE, cutoff = 0.05, enriched.only = F, color.heatmap = "Reds", direction = 1)
+
+
+# Take an input of a ligand-receptor pair and show expression in binary
+spatialFeaturePlot(cellchat, pairLR.use = "IGF1_IGF1R", point.size = 1, do.binary = TRUE, cutoff = 0.05, enriched.only = F, color.heatmap = "Reds", direction = 1)
+
+
+saveRDS(cellchat, file = "GD44_Cellchat.Rds")
+```
+```{r}
+runCellChatApp(cellchat)
+```
+
+GD90: 
+```{r}
+spatial <- spatial.backup
+spatial90 <- subset(spatial, subset = GestationalAge == "90")
+spatial90@images$cytassist_image.4 <- imgs$cytassist_image.4
+
+# Prepare input data for CellChat analysis
+data.input = Seurat::GetAssayData(spatial90, slot = "data", assay = "Spatial") # normalized data matrix
+
+Idents(spatial90) <- spatial90$final.annotation
+
+# define the meta data
+# a column named `samples` should be provided for spatial transcriptomics analysis, which is useful for analyzing cell-cell communication by aggregating multiple samples/replicates. Of note, for comparison analysis across different conditions, users still need to create a CellChat object seperately for each condition.  
+meta = data.frame(labels = Idents(spatial90)) # manually create a dataframe consisting of the cell labels
+rownames(meta) <- colnames(data.input)
+# a factor level should be defined for the `meta$labels` and `meta$samples`
+meta$labels <- factor(meta$labels, levels = levels(Idents(spatial90)))
+unique(meta$labels) # check the cell labels
+unique(meta$samples) # check the sample labels
+
+# load spatial transcriptomics information
+# Spatial locations of spots from full (NOT high/low) resolution images are required. For 10X Visium, this information is in `tissue_positions.csv`. 
+spatial.locs = Seurat::GetTissueCoordinates(spatial90, scale = NULL, cols = c("imagerow", "imagecol")) 
+colnames(spatial.locs) <- c("imagerow", "imagecol")
+rownames(spatial.locs) <- colnames(data.input)
+spatial.locs <- subset(spatial.locs[,1:2])
+spatial <- NULL
+```
+
+```{r}
+# Scale factors of spatial coordinates
+# For 10X Visium, the conversion factor of converting spatial coordinates from Pixels to Micrometers can be computed as the ratio of the theoretical spot size (i.e., 65um) over the number of pixels that span the diameter of a theoretical spot size in the full-resolution image (i.e., 'spot_diameter_fullres' in pixels in the 'scalefactors_json.json' file). 
+# Of note, the 'spot_diameter_fullres' factor is different from the `spot` in Seurat object and thus users still need to get the value from the original json file. 
+scalefactors = jsonlite::fromJSON(txt = file.path("Y:/Lab-Schmidt/Ongoing_Projects/GestationalAge_ST/Andrea Analysis/Placenta/Rhesus/14110/spatial", 'scalefactors_json.json'))
+spot.size = 65 # the theoretical spot size (um) in 10X Visium
+conversion.factor = spot.size/scalefactors$spot_diameter_fullres
+spatial.factors = data.frame(ratio = conversion.factor, tol = spot.size/2)
+```
+```{r}
+cellchat <- createCellChat(object = data.input, meta = meta, group.by = "labels",
+                           datatype = "spatial", coordinates = spatial.locs, spatial.factors = spatial.factors)
+```
+```{r}
+CellChatDB <- CellChatDB.human 
+CellChatDB.use <- CellChatDB
+cellchat@DB <- CellChatDB.use
+```
+
+
+```{r}
+cellchat <- subsetData(cellchat) # This step is necessary even if using the whole database
+library(future)
+options(future.globals.maxSize = 8 * 1024^3)
+future::plan("multisession", workers = 4) 
+cellchat <- identifyOverExpressedGenes(cellchat)
+cellchat <- identifyOverExpressedInteractions(cellchat, variable.both = F)
+```
+```{r}
+cellchat <- computeCommunProb(cellchat, type = "truncatedMean", trim = 0.1,
+                              distance.use = TRUE, interaction.range = 250, scale.distance = 0.01,
+                              contact.dependent = TRUE, contact.range = 100, population.size = F)
+```
+```{r}
+cellchat <- computeCommunProbPathway(cellchat)
+cellchat <- aggregateNet(cellchat)
+groupSize <- as.numeric(table(cellchat@idents))
+par(mfrow = c(1,2), xpd=TRUE)
+p1 <- netVisual_circle(cellchat@net$count, vertex.weight = rowSums(cellchat@net$count), weight.scale = T, label.edge= F, title.name = "Number of interactions")
+p2 <- netVisual_circle(cellchat@net$weight, vertex.weight = rowSums(cellchat@net$weight), weight.scale = T, label.edge= F, title.name = "Interaction weights/strength")
+
+pdf(file = "CellChat/1108_GD90_Interactions.pdf", height = 6, width = 10)
+p2
+dev.off()
+```
+```{r}
+p3 <- netVisual_heatmap(cellchat, measure = "count", color.heatmap = "Blues")
+p4 <- netVisual_heatmap(cellchat, measure = "weight", color.heatmap = "Blues")
+pdf(file = "cellChat/1108_Heatmap_GD90.pdf", height = 6, width = 10)
+p3 + p4
+dev.off()
+```
+SECTION: Things that can be done for various signaling pathways in a single sample. 
+
+pathways.show <- c("NOTCH") 
+# Circle plot
+par(mfrow=c(1,1), xpd = TRUE) # `xpd = TRUE` should be added to show the title
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "circle")
+
+
+par(mfrow=c(1,1))
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "spatial", edge.width.max = 2, vertex.size.max = 1, alpha.image = 0.2, vertex.label.cex = 3.5)
+
+```{r}
+# Compute the network centrality scores
+cellchat <- netAnalysis_computeCentrality(cellchat, slot.name = "netP") # the slot 'netP' means the inferred intercellular communication network of signaling pathways
+# Visualize the computed centrality scores using heatmap, allowing ready identification of major signaling roles of cell groups
+#par(mfrow=c(1,1))
+#netAnalysis_signalingRole_network(cellchat, signaling = pathways.show, width = 8, height = 2.5, font.size = 10)
+```
+
+# USER can show this information on the spatial transcriptomics when visualizing a signaling network, e.g., bigger circle indicates larger incoming signaling
+par(mfrow=c(1,1))
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "spatial", edge.width.max = 2, alpha.image = 0.2, vertex.weight = "incoming", vertex.size.max = 4, vertex.label.cex = 3.5)
+
+
+# Take an input of a ligand-receptor pair
+spatialFeaturePlot(cellchat, pairLR.use = "IGF1_IGF1R", point.size = 0.5, do.binary = FALSE, cutoff = 0.05, enriched.only = F, color.heatmap = "Reds", direction = 1)
+
+
+# Take an input of a ligand-receptor pair and show expression in binary
+spatialFeaturePlot(cellchat, pairLR.use = "IGF1_IGF1R", point.size = 1, do.binary = TRUE, cutoff = 0.05, enriched.only = F, color.heatmap = "Reds", direction = 1)
+
+```{r}
+saveRDS(cellchat, file = "GD90_Cellchat.Rds")
+```
+
+
+GD155 
+
+
+
+```{r}
+spatial <- spatial.backup
+spatial155 <- subset(spatial, subset = GestationalAge == "155")
+spatial155@images$cytassist_image.5 <- imgs$cytassist_image.5
+
+# Prepare input data for CellChat analysis
+data.input = Seurat::GetAssayData(spatial155, slot = "data", assay = "Spatial") # normalized data matrix
+
+Idents(spatial155) <- spatial155$final.annotation
+
+# define the meta data
+# a column named `samples` should be provided for spatial transcriptomics analysis, which is useful for analyzing cell-cell communication by aggregating multiple samples/replicates. Of note, for comparison analysis across different conditions, users still need to create a CellChat object seperately for each condition.  
+meta = data.frame(labels = Idents(spatial155)) # manually create a dataframe consisting of the cell labels
+rownames(meta) <- colnames(data.input)
+# a factor level should be defined for the `meta$labels` and `meta$samples`
+meta$labels <- factor(meta$labels, levels = levels(Idents(spatial155)))
+unique(meta$labels) # check the cell labels
+unique(meta$samples) # check the sample labels
+
+# load spatial transcriptomics information
+# Spatial locations of spots from full (NOT high/low) resolution images are required. For 10X Visium, this information is in `tissue_positions.csv`. 
+spatial.locs = Seurat::GetTissueCoordinates(spatial155, scale = NULL, cols = c("imagerow", "imagecol")) 
+colnames(spatial.locs) <- c("imagerow", "imagecol")
+rownames(spatial.locs) <- colnames(data.input)
+spatial.locs <- subset(spatial.locs[,1:2])
+spatial <- NULL
+```
+
+```{r}
+# Scale factors of spatial coordinates
+# For 10X Visium, the conversion factor of converting spatial coordinates from Pixels to Micrometers can be computed as the ratio of the theoretical spot size (i.e., 65um) over the number of pixels that span the diameter of a theoretical spot size in the full-resolution image (i.e., 'spot_diameter_fullres' in pixels in the 'scalefactors_json.json' file). 
+# Of note, the 'spot_diameter_fullres' factor is different from the `spot` in Seurat object and thus users still need to get the value from the original json file. 
+scalefactors = jsonlite::fromJSON(txt = file.path("Y:/Lab-Schmidt/Ongoing_Projects/GestationalAge_ST/Andrea Analysis/Placenta/Rhesus/2936/spatial", 'scalefactors_json.json'))
+spot.size = 65 # the theoretical spot size (um) in 10X Visium
+conversion.factor = spot.size/scalefactors$spot_diameter_fullres
+spatial.factors = data.frame(ratio = conversion.factor, tol = spot.size/2)
+```
+```{r}
+cellchat <- createCellChat(object = data.input, meta = meta, group.by = "labels",
+                           datatype = "spatial", coordinates = spatial.locs, spatial.factors = spatial.factors)
+```
+```{r}
+CellChatDB <- CellChatDB.human 
+CellChatDB.use <- CellChatDB
+cellchat@DB <- CellChatDB.use
+```
+
+
+```{r}
+cellchat <- subsetData(cellchat) # This step is necessary even if using the whole database
+library(future)
+options(future.globals.maxSize = 8 * 1024^3)
+future::plan("multisession", workers = 4) 
+cellchat <- identifyOverExpressedGenes(cellchat)
+cellchat <- identifyOverExpressedInteractions(cellchat, variable.both = F)
+```
+```{r}
+cellchat <- computeCommunProb(cellchat, type = "truncatedMean", trim = 0.1,
+                              distance.use = TRUE, interaction.range = 250, scale.distance = 0.01,
+                              contact.dependent = TRUE, contact.range = 100, population.size = F)
+```
+```{r}
+cellchat <- computeCommunProbPathway(cellchat)
+cellchat <- aggregateNet(cellchat)
+groupSize <- as.numeric(table(cellchat@idents))
+par(mfrow = c(1,2), xpd=TRUE)
+p1 <- netVisual_circle(cellchat@net$count, vertex.weight = rowSums(cellchat@net$count), weight.scale = T, label.edge= F, title.name = "Number of interactions")
+p2 <- netVisual_circle(cellchat@net$weight, vertex.weight = rowSums(cellchat@net$weight), weight.scale = T, label.edge= F, title.name = "Interaction weights/strength")
+
+pdf(file = "CellChat/1108_GD155_Interactions.pdf", height = 6, width = 10)
+p2
+dev.off()
+```
+```{r}
+p3 <- netVisual_heatmap(cellchat, measure = "count", color.heatmap = "Blues")
+p4 <- netVisual_heatmap(cellchat, measure = "weight", color.heatmap = "Blues")
+pdf(file = "cellChat/1108_Heatmap_GD155.pdf", height = 6, width = 10)
+p3 + p4
+dev.off()
+```
+SECTION: Things that can be done for various signaling pathways in a single sample. 
+
+pathways.show <- c("NOTCH") 
+# Circle plot
+par(mfrow=c(1,1), xpd = TRUE) # `xpd = TRUE` should be added to show the title
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "circle")
+
+
+par(mfrow=c(1,1))
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "spatial", edge.width.max = 2, vertex.size.max = 1, alpha.image = 0.2, vertex.label.cex = 3.5)
+
+```{r}
+# Compute the network centrality scores
+cellchat <- netAnalysis_computeCentrality(cellchat, slot.name = "netP") # the slot 'netP' means the inferred intercellular communication network of signaling pathways
+# Visualize the computed centrality scores using heatmap, allowing ready identification of major signaling roles of cell groups
+#par(mfrow=c(1,1))
+#netAnalysis_signalingRole_network(cellchat, signaling = pathways.show, width = 8, height = 2.5, font.size = 10)
+```
+
+# USER can show this information on the spatial transcriptomics when visualizing a signaling network, e.g., bigger circle indicates larger incoming signaling
+par(mfrow=c(1,1))
+netVisual_aggregate(cellchat, signaling = pathways.show, layout = "spatial", edge.width.max = 2, alpha.image = 0.2, vertex.weight = "incoming", vertex.size.max = 4, vertex.label.cex = 3.5)
+
+
+# Take an input of a ligand-receptor pair
+spatialFeaturePlot(cellchat, pairLR.use = "IGF1_IGF1R", point.size = 0.5, do.binary = FALSE, cutoff = 0.05, enriched.only = F, color.heatmap = "Reds", direction = 1)
+
+# Take an input of a ligand-receptor pair and show expression in binary
+spatialFeaturePlot(cellchat, pairLR.use = "IGF1_IGF1R", point.size = 1, do.binary = TRUE, cutoff = 0.05, enriched.only = F, color.heatmap = "Reds", direction = 1)
+
+```{r}
+saveRDS(cellchat, file = "GD155_Cellchat.Rds")
+```
+
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.

@@ -1,0 +1,699 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+#install.packages(c("BiocManager", "remotes"))
+BiocManager::install(c("tidyverse", "SummarizedExperiment",
+                       "ExploreModelMatrix", "AnnotationDbi", "org.Hs.eg.db", 
+                       "org.Mm.eg.db", "csoneson/ConfoundingExplorer",
+                       "DESeq2", "vsn", "ComplexHeatmap", "hgu95av2.db",
+                       "RColorBrewer", "hexbin", "cowplot", "iSEE",
+                       "clusterProfiler", "enrichplot", "kableExtra",
+                       "msigdbr", "gplots", "ggplot2", "simplifyEnrichment",
+                       "apeglm", "microbenchmark", "Biostrings",
+                       "SingleCellExperiment"))
+library(DESeq2)
+library(ComplexHeatmap)
+library(cowplot)
+BiocManager::install("org.Mmu.eg.db")
+library(org.Mmu.eg.db)
+```
+
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+#loading in the sequencing matrix from excel
+counts <- read.csv("ST_rsem.csv")
+```
+
+
+```{r}
+head(counts)
+```
+
+```{r}
+counts$Symbol <- NULL
+head(counts)
+coldata <- read.csv("metadata_ST.csv")
+head(coldata)
+coldata$Type.term <- paste(coldata$Type, coldata$term, sep = ".")
+head(coldata)
+```
+```{r}
+table(duplicated(counts$gene_id))
+counts <- counts[!duplicated(counts$gene_id), ]
+rownames(counts) <- counts$gene_id
+table(duplicated(counts$gene_id))
+```
+```{r}
+rownames(coldata)
+rownames(coldata) <- coldata$Identifier
+rowranges <- counts$gene_id
+counts$gene_id <- NULL
+head(counts)
+library(SummarizedExperiment)
+seq <- SummarizedExperiment(
+    assays = list(counts = as.matrix(counts)),
+    colData = coldata
+)
+```
+
+```{r}
+seq
+```
+
+```{r}
+    library(SummarizedExperiment)
+    library(DESeq2)
+    library(vsn)
+    library(ggplot2)
+    library(ComplexHeatmap)
+    library(RColorBrewer)
+    library(hexbin)
+    library(iSEE)
+#Removing genes that do not have greater than five total counts 
+nrow(seq)
+seq <- seq[rowSums(assay(seq, "counts")) >5, ]
+nrow(seq)
+```
+
+
+
+```{r}
+se <- seq
+se$libSize <-  colSums(assay(se))
+
+# Plot the libSize by using R's native pipe |>
+# to extract the colData, turn it into a regular
+# data frame then send to ggplot:
+
+colData(se) |>
+  as.data.frame() |>
+  ggplot(aes(x = Identifier, y = libSize / 1e6, fill = gender)) + 
+         geom_bar(stat = "identity") + theme_bw() + 
+         labs(x = "Sample", y = "Total count in millions") + 
+         theme(axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1)) + ggtitle("Library Size")
+```
+ 
+Convert to DESeq2 object
+```{r}
+table(se$Type)
+dds <- DESeq2::DESeqDataSet(se, design = ~ gestationalage + Type)
+```
+```{r}
+dds <- estimateSizeFactors(dds)
+
+# Plot the size factors against library size
+# and look for any patterns by group:
+
+ggplot(data.frame(libSize = colSums(assay(dds)),
+                  sizeFactor = sizeFactors(dds),
+                  Group = dds$gestationalage),
+       aes(x = libSize, y = sizeFactor, col = Group)) + 
+    geom_point(size = 5) + theme_bw() + 
+    labs(x = "Library size", y = "Size factor")
+```
+```{r}
+#variance versus average read count: a gene level plot
+meanSdPlot(assay(dds), ranks = FALSE, show.legend = T) 
+```
+We can transform our data using DESeq2’s variance stabilizing transformation and then verify that it has removed the correlation between average read count and variance.
+```{r}
+vsd <- DESeq2::vst(dds, blind = TRUE)
+meanSdPlot(assay(vsd), ranks = FALSE)
+```
+```{r}
+dst <- dist(t(assay(vsd)))
+colors <- colorRampPalette(brewer.pal(9, "Blues"))(255)
+p1 <- ComplexHeatmap::Heatmap(
+    as.matrix(dst), 
+    col = colors,
+    name = "Euclidean\ndistance",
+    cluster_rows = hclust(dst),
+    cluster_columns = hclust(dst),
+    bottom_annotation = columnAnnotation(
+        Sex = vsd$gender,
+        GestAge = vsd$gestationalage
+))
+p1
+```
+```{r}
+pdf(file = "Expression_Heatmap.pdf", height = 10, width = 10)
+p1
+dev.off()
+```
+
+
+Clustering based solely on expression pattern 
+
+```{r}
+pcaData <- DESeq2::plotPCA(vsd, intgroup = c("gestationalage", "Type"),
+                           returnData = TRUE)
+percentVar <- round(100 * attr(pcaData, "percentVar"))
+ggplot(pcaData, aes(x = PC1, y = PC2)) +
+    geom_point(aes(color = gestationalage, shape = Type), size = 5) +
+    theme_minimal() +
+    xlab(paste0("PC1: ", percentVar[1], "% variance")) +
+    ylab(paste0("PC2: ", percentVar[2], "% variance")) +
+    coord_fixed()
+
+```
+
+
+
+```{r}
+pcaData$gestationalage <- as.factor(pcaData$gestationalage)
+p2 <- ggplot(pcaData, aes(x = PC1, y = PC2)) +
+  geom_point(aes(color = gestationalage, shape = Type), size = 5) +
+  scale_color_manual(values = rainbow(length(unique(pcaData$gestationalage)))) +
+  theme_minimal() +
+  xlab(paste0("PC1: ", percentVar[1], "% variance")) +
+  ylab(paste0("PC2: ", percentVar[2], "% variance")) +
+  coord_fixed()
+p2
+```
+```{r}
+pdf(file = "pST_pCTB_PCA.pdf", height = 10, width = 10)
+p2
+dev.off()
+```
+Which comparisons do we want to look at? 
+
+Differential expression analysis 
+
+```{r}
+suppressPackageStartupMessages({
+    library(SummarizedExperiment)
+    library(DESeq2)
+    library(ggplot2)
+    library(ExploreModelMatrix)
+    library(cowplot)
+    library(ComplexHeatmap)
+    library(apeglm)
+})
+```
+```{r}
+dds <- DESeq(dds)
+```
+
+
+Defining a function that will run pairwise comparisons, save results, run kegg and go enrichment, and make heatmaps and volcano plots 
+```{r} 
+
+suppressPackageStartupMessages({
+  library(DESeq2)
+  library(ComplexHeatmap)
+  library(clusterProfiler)
+  library(org.Mmu.eg.db)
+  library(ggplot2)
+  library(dplyr)
+  library(readr)
+  library(patchwork)
+  library(EnhancedVolcano)
+  library(grid)
+})
+
+run_pairwise_DE_heatmap_enrich <- function(
+  dds,
+  group = "Type",
+  pairs = NULL,                 # e.g., list(c("EVT","TSC"), c("ST2D","ST3D")). If NULL, all pairwise combos.
+  outdir = "DE_pairwise",
+  top_n = 10,                   # top N genes by padj for heatmaps
+  fc_threshold = 0.25,          # abs log2FC threshold for enrichment gene sets
+  fdr_cutoff = 0.05,            # BH FDR cutoff
+  transform_method = c("vst","rlog")[1],
+  shrink = TRUE,                # lfcShrink with apeglm when possible
+  gene_id_type = c("SYMBOL","ENSEMBL")[1],  # for Entrez mapping
+  kegg_organism = "mcc",        # rhesus macaque
+  anno_cols = NULL              # colData names for heatmap annotation
+) {
+  if (!dir.exists(outdir)) dir.create(outdir, recursive = TRUE)
+
+  # 0) Validate group & pairs
+  stopifnot(group %in% colnames(colData(dds)))
+  lvl <- levels(factor(colData(dds)[[group]]))
+  if (is.null(pairs)) {
+    comb <- combn(lvl, 2, simplify = FALSE)
+  } else {
+    comb <- lapply(pairs, function(x) {
+      stopifnot(length(x) == 2, all(x %in% lvl))
+      x
+    })
+  }
+
+  # 1) Fit DESeq if not already
+  if (is.null(mcols(dds)$dispersion)) {
+    message("Running DESeq()...")
+    dds <- DESeq(dds)
+  }
+
+  # 2) One-time transform for heatmaps (reused)
+  message("Computing transformed assay for heatmaps (", transform_method, ")...")
+  tx <- switch(transform_method,
+               vst  = vst(dds, blind = TRUE),
+               rlog = rlog(dds, blind = TRUE))
+  tx_mat <- assay(tx)
+
+  # 3) Choose annotation columns for heatmaps
+  if (is.null(anno_cols)) {
+    candidates <- c("gestationalage", "gender")
+    anno_cols <- intersect(candidates, colnames(colData(dds)))
+  }
+  heatmap_annot_df <- if (length(anno_cols)) as.data.frame(colData(dds)[, anno_cols, drop = FALSE]) else NULL
+
+  # 4) Helper: placeholder PDF
+  make_placeholder_pdf <- function(filename, title_text = "No results") {
+    pdf(filename, width = 6, height = 2)
+    grid.newpage(); grid.text(title_text, x = 0.5, y = 0.5, gp = gpar(fontsize = 16))
+    dev.off()
+  }
+
+  # 5) Loop over comparisons
+  for (pair in comb) {
+    A <- pair[[1]]; B <- pair[[2]]
+    comp_tag <- paste0(group, "_", A, "_vs_", B)
+    comp_dir <- file.path(outdir, comp_tag)
+    if (!dir.exists(comp_dir)) dir.create(comp_dir, recursive = TRUE)
+
+    message("=== Comparison: ", A, " vs ", B, " ===")
+
+    # 5a) DE results
+    res <- results(dds, contrast = c(group, A, B))
+    if (shrink) {
+      suppressWarnings({
+        try({
+          res <- lfcShrink(dds, contrast = c(group, A, B), type = "apeglm")
+        }, silent = TRUE)
+      })
+    }
+    if (is.null(res$padj)) res$padj <- p.adjust(res$pvalue, method = "BH")
+
+    # Write CSV (add gene column)
+    res_df <- as.data.frame(res)
+    res_df$gene <- rownames(res_df)
+    res_csv <- file.path(comp_dir, paste0(comp_tag, "_DESeq2_results.csv"))
+    write_csv(res_df, res_csv)
+
+    ## 5d) Volcano plot (EnhancedVolcano)
+    label_n <- 40
+    ord <- order(res_df$padj, abs(res_df$log2FoldChange), na.last = NA)
+    select_labels <- head(res_df$gene[ord], label_n)
+    plot_df <- res_df
+    plot_df$pvalue[!is.finite(plot_df$pvalue)] <- NA
+    plot_df$padj  [!is.finite(plot_df$padj)]   <- NA
+
+    volcano_pdf <- file.path(comp_dir, paste0(comp_tag, "_volcano.pdf"))
+    pdf(volcano_pdf, width = 7.5, height = 6.5)
+    print(
+      EnhancedVolcano::EnhancedVolcano(
+        plot_df,
+        lab = plot_df$gene,
+        x = 'log2FoldChange',
+        y = 'padj',
+        title = paste0(A, " vs ", B, " (", group, ")"),
+        subtitle = "Benjamini–Hochberg adjusted P-values",
+        pCutoff = fdr_cutoff,
+        FCcutoff = fc_threshold,
+        xlab = bquote(~Log[2]~ "fold change"),
+        ylab = bquote(~-Log[10]~ "adjusted P"),
+        pointSize = 1.6,
+        labSize = 3.2,
+        selectLab = select_labels,
+        boxedLabels = TRUE,
+        drawConnectors = TRUE,
+        widthConnectors = 0.6,
+        colAlpha = 0.8,
+        legendPosition = 'right',
+        legendLabSize = 10,
+        legendIconSize = 4.0
+      )
+    )
+    dev.off()
+
+    # 5b) Heatmaps: Top-N UP and Top-N DOWN (by padj within each direction)
+    # Define UP (A > B) and DOWN (A < B) sets at your thresholds
+    up_set <- res_df %>% filter(log2FoldChange >  fc_threshold, padj < fdr_cutoff)
+    dn_set <- res_df %>% filter(log2FoldChange < -fc_threshold, padj < fdr_cutoff)
+
+    # Order by padj and take top_n genes
+    up_genes_top <- head(arrange(up_set, padj)$gene, top_n)
+    dn_genes_top <- head(arrange(dn_set, padj)$gene, top_n)
+
+    # Helper to draw & save a heatmap for a direction
+    save_dir_heatmap <- function(genes, suffix_label) {
+      fname <- file.path(comp_dir, paste0(comp_tag, "_top", top_n, "_heatmap-", suffix_label, ".pdf"))
+      if (length(genes) > 0) {
+        hm_mat <- tx_mat[genes, , drop = FALSE]
+        hm_mat <- t(scale(t(hm_mat)))  # z-score per gene
+
+        top_annot <- if (!is.null(heatmap_annot_df) && ncol(heatmap_annot_df) > 0) {
+          ComplexHeatmap::HeatmapAnnotation(df = heatmap_annot_df)
+        } else NULL
+
+        pdf(fname, width = 10, height = 10)
+        print(
+          ComplexHeatmap::Heatmap(
+            hm_mat,
+            name = "z-score",
+            top_annotation = top_annot,
+            cluster_rows = TRUE,
+            cluster_columns = TRUE,
+            show_row_names = TRUE,
+            row_names_gp = grid::gpar(fontsize = 7),
+            column_title = paste0(A, " vs ", B, " — top ", length(genes), " (", suffix_label, ")")
+          )
+        )
+        dev.off()
+      } else {
+        make_placeholder_pdf(fname, title_text = paste0("No ", suffix_label, " genes pass padj & LFC filters"))
+      }
+    }
+
+    # Save both heatmaps
+    save_dir_heatmap(up_genes_top, "up")
+    save_dir_heatmap(dn_genes_top, "down")
+
+    # 5c) Enrichment (clusterProfiler) — Rhesus macaque (UP/DOWN)
+    up_genes <- up_set$gene
+    dn_genes <- dn_set$gene
+    bkgd     <- res_df$gene
+
+    fromType <- match.arg(gene_id_type, c("SYMBOL","ENSEMBL"))
+    up_map   <- tryCatch(bitr(up_genes, fromType = fromType, toType = "ENTREZID", OrgDb = org.Mmu.eg.db),
+                         error = function(e) data.frame(ENTREZID = character()))
+    dn_map   <- tryCatch(bitr(dn_genes, fromType = fromType, toType = "ENTREZID", OrgDb = org.Mmu.eg.db),
+                         error = function(e) data.frame(ENTREZID = character()))
+    bg_map   <- tryCatch(bitr(bkgd,     fromType = fromType, toType = "ENTREZID", OrgDb = org.Mmu.eg.db),
+                         error = function(e) data.frame(ENTREZID = character()))
+
+    run_and_save_enrich <- function(direction = c("up","down"), gene_map, prefix) {
+      direction <- match.arg(direction)
+      kegg <- tryCatch(
+        enrichKEGG(gene = gene_map$ENTREZID,
+                   universe = bg_map$ENTREZID,
+                   organism = kegg_organism,
+                   pvalueCutoff = 0.05),
+        error = function(e) NULL
+      )
+      go <- tryCatch(
+        enrichGO(gene = gene_map$ENTREZID,
+                 universe = bg_map$ENTREZID,
+                 OrgDb = org.Mmu.eg.db,
+                 ont = "ALL",
+                 pAdjustMethod = "BH",
+                 pvalueCutoff = 0.05,
+                 readable = TRUE),
+        error = function(e) NULL
+      )
+
+      write_csv(as.data.frame(kegg), file.path(comp_dir, paste0(prefix, "_KEGG.csv")))
+      write_csv(as.data.frame(go),   file.path(comp_dir, paste0(prefix, "_GO.csv")))
+
+      if (!is.null(kegg) && nrow(as.data.frame(kegg)) > 0) {
+        pdf(file.path(comp_dir, paste0(prefix, "_KEGG.pdf")), width = 14, height = 5)
+        p1 <- ggplot(as.data.frame(kegg)[1:min(20, nrow(as.data.frame(kegg))), ],
+                     aes(x = reorder(Description, -pvalue), y = Count, fill = -p.adjust)) +
+          geom_bar(stat = "identity") + coord_flip() +
+          labs(x = NULL, y = NULL, fill = "-adj.p") +
+          theme_minimal(base_size = 10)
+        p2 <- tryCatch(dotplot(kegg, showCategory = 25, font.size = 9), error = function(e) NULL)
+        if (!is.null(p2)) print(p1 + p2) else print(p1)
+        dev.off()
+      } else {
+        make_placeholder_pdf(file.path(comp_dir, paste0(prefix, "_KEGG.pdf")),
+                             title_text = paste0("No KEGG enrichment (", direction, ")"))
+      }
+
+      if (!is.null(go) && nrow(as.data.frame(go)) > 0) {
+        pdf(file.path(comp_dir, paste0(prefix, "_GO.pdf")), width = 14, height = 5)
+        p1 <- ggplot(as.data.frame(go)[1:min(20, nrow(as.data.frame(go))), ],
+                     aes(x = reorder(Description, -pvalue), y = Count, fill = -p.adjust)) +
+          geom_bar(stat = "identity") + coord_flip() +
+          labs(x = NULL, y = NULL, fill = "-adj.p") +
+          theme_minimal(base_size = 9)
+        p2 <- tryCatch(dotplot(go, showCategory = 25, font.size = 8), error = function(e) NULL)
+        if (!is.null(p2)) print(p1 + p2) else print(p1)
+        dev.off()
+      } else {
+        make_placeholder_pdf(file.path(comp_dir, paste0(prefix, "_GO.pdf")),
+                             title_text = paste0("No GO enrichment (", direction, ")"))
+      }
+    }
+
+    run_and_save_enrich("up",   up_map, prefix = paste0(comp_tag, "_UP"))
+    run_and_save_enrich("down", dn_map, prefix = paste0(comp_tag, "_DOWN"))
+  }
+
+  invisible(TRUE)
+}
+
+```
+
+Usage for all comparisons: 
+
+```{r}
+# make sure the function is defined in your session:
+# run_pairwise_DE_heatmap_enrich(...)
+
+pairs_list <- list(
+  c("pCTB","pST"))
+
+run_pairwise_DE_heatmap_enrich(
+  dds,
+  group = "Type",
+  pairs = pairs_list,
+  outdir = "1125_DE_Type",     # parent output folder (created if missing)
+  top_n = 10,
+  fc_threshold = 0.25,
+  fdr_cutoff = 0.05,
+  transform_method = "vst",
+  shrink = TRUE,
+  gene_id_type = "SYMBOL",         # set to "ENSEMBL" if rownames are ENSMMUG* IDs
+  kegg_organism = "mcc",           # rhesus macaque
+  anno_cols = c("gestationalage","gender","Type","Identifier")
+)
+
+```
+```{r}
+dds.term <- DESeq2::DESeqDataSet(se, design = ~ Type.term)
+dds.term <- DESeq2::DESeq(dds.term)
+pairs_list <- list(
+  c("pCTB.E","pST.E"),
+  c("pCTB.M","pST.M"),
+  c("pCTB.L","pST.L")
+)
+
+run_pairwise_DE_heatmap_enrich(
+  dds.term,
+  group = "Type.term",
+  pairs = pairs_list,
+  outdir = "1125_DE_Type",     # parent output folder (created if missing)
+  top_n = 10,
+  fc_threshold = 0.25,
+  fdr_cutoff = 0.05,
+  transform_method = "vst",
+  shrink = TRUE,
+  gene_id_type = "SYMBOL",         # set to "ENSEMBL" if rownames are ENSMMUG* IDs
+  kegg_organism = "mcc",           # rhesus macaque
+  anno_cols = c("gestationalage","gender","Type","Identifier")
+)
+```
+Heatmap of CTB vs ST genes: 
+
+```{r}
+## Heatmap of selected genes from a DESeq2 object (dds) using ComplexHeatmap
+## - genes: fixed order (no clustering)
+## - samples: optionally clustered
+## - grouping: by sample metadata column (set `group_col`)
+##
+## Assumptions:
+##  - rownames(dds) are gene symbols (or you can supply a mapping; see note at bottom)
+##  - you want a z-scored heatmap across samples for visualization
+
+suppressPackageStartupMessages({
+  library(DESeq2)
+  library(ComplexHeatmap)
+  library(circlize)
+  library(matrixStats)
+})
+
+genes <- c(
+  "MKI67","GATA3","TFAP2C","EGFR","ITGA6","BCAM","GREM2","ERVFRD1","ERVV1",
+  "CYP19A1","ENDOU","SDC1","CRH","GDF15","MFSD2A","PAPPA","INSL4","TBX3",
+  "CSH2","PLAC1","KISS1"
+)
+
+## 1) choose how you want expression extracted
+## Option A (recommended for heatmaps): variance-stabilized counts
+vsd <- vst(dds, blind = TRUE)     # or rlog(dds, blind=TRUE) for smaller n
+mat <- assay(vsd)
+
+## Option B (alternative): normalized counts
+# mat <- counts(dds, normalized = TRUE)
+
+## 2) subset to genes present, in the requested order
+genes_present <- genes[genes %in% rownames(mat)]
+genes_missing <- setdiff(genes, rownames(mat))
+if (length(genes_missing) > 0) {
+  message("Missing genes (not found in rownames(dds)): ",
+          paste(genes_missing, collapse = ", "))
+}
+stopifnot(length(genes_present) > 0)
+
+mat_sub <- mat[genes_present, , drop = FALSE]
+
+## 3) scale by gene (row z-score) for visualization
+## (this makes genes comparable on the same color scale)
+mat_z <- t(scale(t(mat_sub)))
+mat_z[is.na(mat_z)] <- 0
+
+## Optional: cap extreme z-scores so one outlier doesn’t dominate
+cap <- 2.5
+mat_z <- pmax(pmin(mat_z, cap), -cap)
+
+## 4) sample grouping (annotation) — pick a metadata column
+## Change this to whatever you want to group by (e.g., "condition", "orig.ident", "sample")
+group_col <- "Sample"  # <-- EDIT THIS to a column in colData(dds)
+annot_col <- "gestationalage"
+cd <- as.data.frame(colData(dds))
+stopifnot(group_col %in% colnames(cd))
+
+ha <- HeatmapAnnotation(
+  df = cd[, annot_col, drop = F],
+  which = "column"
+)
+
+## 5) define heatmap color function
+col_fun <- circlize::colorRamp2(c(-2, 0, 2), c("navy", "white", "darkorange"))
+
+## 6) draw heatmap
+ht <- Heatmap(
+  mat_z,
+  name = "z",
+  top_annotation = ha,
+  cluster_rows = FALSE,         # <- DO NOT cluster genes
+  cluster_columns = TRUE,       # <- DO cluster samples (set FALSE to keep input order)
+  show_row_dend = FALSE,
+  row_names_side = "left",
+  row_names_gp = grid::gpar(fontsize = 10),
+  column_names_gp = grid::gpar(fontsize = 8),
+  heatmap_legend_param = list(title = "Row z-score")
+)
+
+p1 <- draw(ht, heatmap_legend_side = "right", annotation_legend_side = "right")
+p1
+```
+```{r}
+pdf(file = "Bulk_CTBvsST_Heatmap.pdf", height = 5, width = 10)
+p1
+dev.off()
+```
+One more heatmap: 
+
+```{r}
+## Heatmap of selected genes from a DESeq2 object (dds) using ComplexHeatmap
+## - genes: fixed order (no clustering)
+## - samples: optionally clustered
+## - grouping: by sample metadata column (set `group_col`)
+##
+## Assumptions:
+##  - rownames(dds) are gene symbols (or you can supply a mapping; see note at bottom)
+##  - you want a z-scored heatmap across samples for visualization
+
+suppressPackageStartupMessages({
+  library(DESeq2)
+  library(ComplexHeatmap)
+  library(circlize)
+  library(matrixStats)
+})
+
+genes <- c(
+  "MKI67","GATA3", "EGFR", "BCAM", "CYP19A1","ENDOU","SDC1", "INSL4",
+  "PLAC1","CRH", "CSH2", "NCAM1"
+)
+
+## 1) choose how you want expression extracted
+## Option A (recommended for heatmaps): variance-stabilized counts
+vsd <- vst(dds, blind = TRUE)     # or rlog(dds, blind=TRUE) for smaller n
+mat <- assay(vsd)
+
+## Option B (alternative): normalized counts
+# mat <- counts(dds, normalized = TRUE)
+
+## 2) subset to genes present, in the requested order
+genes_present <- genes[genes %in% rownames(mat)]
+genes_missing <- setdiff(genes, rownames(mat))
+if (length(genes_missing) > 0) {
+  message("Missing genes (not found in rownames(dds)): ",
+          paste(genes_missing, collapse = ", "))
+}
+stopifnot(length(genes_present) > 0)
+
+mat_sub <- mat[genes_present, , drop = FALSE]
+
+## 3) scale by gene (row z-score) for visualization
+## (this makes genes comparable on the same color scale)
+mat_z <- t(scale(t(mat_sub)))
+mat_z[is.na(mat_z)] <- 0
+
+## Optional: cap extreme z-scores so one outlier doesn’t dominate
+cap <- 2.5
+mat_z <- pmax(pmin(mat_z, cap), -cap)
+
+## 4) sample grouping (annotation) — pick a metadata column
+## Change this to whatever you want to group by (e.g., "condition", "orig.ident", "sample")
+group_col <- "Sample"  # <-- EDIT THIS to a column in colData(dds)
+annot_col <- "gestationalage"
+cd <- as.data.frame(colData(dds))
+stopifnot(group_col %in% colnames(cd))
+
+ha <- HeatmapAnnotation(
+  df = cd[, annot_col, drop = F],
+  which = "column"
+)
+
+## 5) define heatmap color function
+col_fun <- circlize::colorRamp2(c(-2, 0, 2), c("navy", "white", "darkorange"))
+
+## 6) draw heatmap
+ht <- Heatmap(
+  mat_z,
+  name = "z",
+  top_annotation = ha,
+  cluster_rows = FALSE,         # <- DO NOT cluster genes
+  cluster_columns = TRUE,       # <- DO cluster samples (set FALSE to keep input order)
+  show_row_dend = FALSE,
+  row_names_side = "left",
+  row_names_gp = grid::gpar(fontsize = 10),
+  column_names_gp = grid::gpar(fontsize = 8),
+  heatmap_legend_param = list(title = "Row z-score")
+)
+
+p1 <- draw(ht, heatmap_legend_side = "right", annotation_legend_side = "right")
+p1
+```
+
+```{r}
+pdf(file = "Bulk_CTBvsST_Heatmap.pdf", height = 5, width = 10)
+p1
+dev.off()
+```
+Saving dds 
+
+```{r}
+saveRDS(dds, file = "Schmidt_CTB_STB_deseq2.Rds")
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.

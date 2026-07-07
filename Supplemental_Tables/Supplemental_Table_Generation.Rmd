@@ -1,0 +1,82 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+Top 25 marker lists for all clusters in both single-cell and spatial
+```{r}
+library(Seurat)
+library(SeuratData)
+library(dplyr)
+```
+```{r}
+spatial <- LoadSeuratRds(file = "Schmidt_Placenta_Spatial.Rds")
+sc <- LoadSeuratRds(file = "1205_Full_SingleCell.Rds")
+```
+
+```{r}
+table(sc$celltype)
+sc
+```
+```{r}
+markers <- FindAllMarkers(spatial, group.by = "annotation", only.pos = TRUE)
+markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1)
+#save top 25 markers as a csv
+top25markers <- as.data.frame(markers %>% group_by(cluster) %>% top_n(n = 25, wt = avg_log2FC))
+top25markers
+write.csv(top25markers, file = "Top25_Spatial_Markers.csv")
+```
+```{r}
+table(sc$annotation.cluster)
+```
+
+```{r}
+markers <- FindAllMarkers(sc, group.by = "annotation.cluster", only.pos = TRUE)
+markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1)
+#save top 25 markers as a csv
+top25markers <- as.data.frame(markers %>% group_by(cluster) %>% top_n(n = 25, wt = avg_log2FC))
+top25markers
+write.csv(top25markers, file = "Top25_SingleCell_Markers.csv")
+```
+```{r}
+table(sc$simple.annotation)
+markers <- FindAllMarkers(sc, group.by = "simple.annotation", only.pos = TRUE)
+markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1)
+#save top 25 markers as a csv
+top25markers <- as.data.frame(markers %>% group_by(cluster) %>% top_n(n = 25, wt = avg_log2FC))
+top25markers
+write.csv(top25markers, file = "Top25_SingleCell_SimpleAnnotation_Markers.csv")
+```
+
+Spatial all 30 clusters
+```{r}
+spatial$annotation.cluster <- paste(spatial$seurat_clusters, spatial$annotation, sep = ".")
+table(spatial$annotation.cluster)
+markers <- FindAllMarkers(spatial, group.by = "annotation.cluster", only.pos = TRUE)
+markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1)
+#save top 25 markers as a csv
+top25markers <- as.data.frame(markers %>% group_by(cluster) %>% top_n(n = 25, wt = avg_log2FC))
+top25markers
+write.csv(top25markers, file = "Top25_Spatial_AllClusters_Markers.csv")
+```
+```{r}
+
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
